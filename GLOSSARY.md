@@ -184,7 +184,6 @@ _Avoid_: duplicate-PR bug, re-arm bug (an owner re-arm is the legitimate overrid
 
 **Gate**:
 The mechanical post-run check that issues an Agent run's verdict. Delivery is the verdict: a run whose Delivery succeeded is a success even if the agent narrated nothing. Missing agent narration is a loud warning, never verdict-flipping. Distinct from a **Readiness gate** (below), which is about a PR's checks, not a run's.
-_Avoid_: CI gate, quality gate
 
 **Readiness gate**:
 The set of check conclusions on a PR's head that withholds `status/ready-to-merge` — `_effective_ready()` counts every check except the conveyor's own `orchestrate`, so a red third-party analyzer holds readiness even though it is not a branch-protection requirement. Naming the holder is part of the contract: "not ready" alone cannot distinguish a stalled analyzer from a red gate.
