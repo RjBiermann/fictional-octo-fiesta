@@ -535,6 +535,11 @@ class TestEffectiveReady(unittest.TestCase):
     def test_failed_check_still_blocks(self):
         self.assertFalse(self.ready([self.check("verify", "failure")]))
 
+    def test_startup_failure_blocks_like_the_ping(self):
+        # #1686 review: one definition of green — a workflow that crashed at
+        # startup is failed to the readiness decision too, never green.
+        self.assertFalse(self.ready([self.check("verify", "startup_failure")]))
+
     def test_clean_needs_no_scan(self):
         with mock.patch.object(orchestrator, "api") as api:
             self.assertTrue(orchestrator._effective_ready(1, "clean"))
@@ -1172,7 +1177,7 @@ class TestMergeReadinessRespectsBlockerVerdict(unittest.TestCase):
         with mock.patch.object(orchestrator, "open_pulls", lambda: [pr]), \
                 mock.patch.object(orchestrator, "_pr_labels_map", lambda n: {}), \
                 mock.patch.object(orchestrator, "_effective_ready",
-                                  lambda n, s: True), \
+                                  lambda n, s, scan=None: True), \
                 mock.patch.object(orchestrator, "api", lambda p: (
                     [{"body": "## Review — 1 blocker\n\nregistry entry unanchored",
                       "user": {"login": "github-actions[bot]"},
@@ -1199,7 +1204,7 @@ class TestMergeReadinessRespectsFixingStuck(unittest.TestCase):
         with mock.patch.object(orchestrator, "open_pulls", lambda: [pr]), \
                 mock.patch.object(orchestrator, "_pr_labels_map",
                                   lambda nums: {1438: {"status/fixing-stuck"}}), \
-                mock.patch.object(orchestrator, "_effective_ready", lambda n, s: True), \
+                mock.patch.object(orchestrator, "_effective_ready", lambda n, s, scan=None: True), \
                 mock.patch.object(orchestrator, "api", lambda p: (
                     [] if "/comments" in p else {"mergeable_state": "clean"})), \
                 mock.patch.object(orchestrator, "label_issue",
@@ -1251,7 +1256,7 @@ class TestReadinessRelabelAfterBlocker(unittest.TestCase):
                 mock.patch.object(orchestrator, "_pr_labels_map",
                                   lambda n: ({1466: set(state["labels"])}
                                              if state["labels"] else {})), \
-                mock.patch.object(orchestrator, "_effective_ready", lambda n, s: True), \
+                mock.patch.object(orchestrator, "_effective_ready", lambda n, s, scan=None: True), \
                 mock.patch.object(orchestrator, "api", api), \
                 mock.patch.object(orchestrator, "label_issue", label_issue), \
                 mock.patch.object(orchestrator, "post_comment", post_comment), \
@@ -1290,7 +1295,7 @@ class TestMergeReadinessRespectsFixingStuck(unittest.TestCase):
         with mock.patch.object(orchestrator, "open_pulls", lambda: [pr]), \
                 mock.patch.object(orchestrator, "_pr_labels_map",
                                   lambda nums: {1438: {"status/fixing-stuck"}}), \
-                mock.patch.object(orchestrator, "_effective_ready", lambda n, s: True), \
+                mock.patch.object(orchestrator, "_effective_ready", lambda n, s, scan=None: True), \
                 mock.patch.object(orchestrator, "api", lambda p: (
                     [] if "/comments" in p else {"mergeable_state": "clean"})), \
                 mock.patch.object(orchestrator, "label_issue",
@@ -1327,7 +1332,7 @@ class TestReadinessMarkerAnchorsOnVerdict(unittest.TestCase):
 
         with mock.patch.object(orchestrator, "open_pulls", lambda: [pr]), \
                 mock.patch.object(orchestrator, "_pr_labels_map", lambda n: {}), \
-                mock.patch.object(orchestrator, "_effective_ready", lambda n, s: True), \
+                mock.patch.object(orchestrator, "_effective_ready", lambda n, s, scan=None: True), \
                 mock.patch.object(orchestrator, "comments", lambda n: thread), \
                 mock.patch.object(orchestrator, "api", api), \
                 mock.patch.object(orchestrator, "label_issue", lambda n, l: None), \
@@ -1543,6 +1548,128 @@ class TestBlockedReportNotRefired(unittest.TestCase):
         self.assertIsNone(orchestrator._blocked_report_at([
             dict(self.BLOCK,
                  body="## S5 report\n\nfirst attempt blocked, retried fine.")]))
+
+
+class TestExternalFindingsPing(unittest.TestCase):
+    """#1685: a red third-party analyzer withheld readiness and nothing acted on
+    what it reported — on #1684 Codacy's three findings never reached a lane.
+    ADR-0023 puts them in 06's verdict; the conveyor's job is to say WHICH
+    check is holding the PR, once per head, so the silence ends in a decision.
+    A pending analyzer is neither a finding nor a failure: pinging on it would
+    burn the per-head marker before the real failure lands (#1686 review)."""
+
+    SHA = "c1826884b41e0e7d5a4b0f9a2c1d3e4f5a6b7c8d"
+
+    def ping(self, blocking, comments=()):
+        posted = []
+        with mock.patch.object(orchestrator, "comments", lambda n: list(comments)), \
+                mock.patch.object(orchestrator, "post_comment",
+                                  lambda n, b: posted.append(b)), \
+                mock.patch.object(orchestrator, "print"):
+            orchestrator._external_findings_ping(1684, self.SHA, blocking)
+        return posted
+
+    def test_a_lone_third_party_failure_pings_once_per_head(self):
+        posted = self.ping([("Codacy Static Code Analysis", "codacy-production", "failed")])
+        self.assertEqual(len(posted), 1)
+        self.assertIn("Codacy Static Code Analysis", posted[0])
+        self.assertIn(self.SHA[:12], posted[0])
+
+    def test_the_same_head_is_not_pinged_twice(self):
+        marker = {"body": f"{orchestrator.MARK} external findings hold readiness "
+                           f"at `{self.SHA[:12]}`: Codacy Static Code Analysis."}
+        self.assertEqual(
+            self.ping([("CodeFactor", "codefactor-io", "failed")], [marker]), [])
+
+    def test_a_pending_analyzer_does_not_ping_yet(self):
+        self.assertEqual(
+            self.ping([("Codacy Static Code Analysis", "codacy-production", "pending")]), [])
+        # …and a mixed pending+failed set is not a settled verdict either
+        self.assertEqual(
+            self.ping([("Codacy Static Code Analysis", "codacy-production", "failed"),
+                       ("CodeFactor", "codefactor-io", "pending")]), [])
+
+    def test_a_first_party_red_keeps_it_quiet(self):
+        # machinery's own check is visible in its run; a ping would be noise
+        self.assertEqual(self.ping([("verify", "github-actions", "failed")]), [])
+        self.assertEqual(self.ping([("verify", "github-actions", "failed"),
+                                    ("CodeFactor", "codefactor-io", "failed")]), [])
+
+    def test_no_blockers_no_ping(self):
+        self.assertEqual(self.ping([]), [])
+
+
+class TestBlockingChecks(unittest.TestCase):
+    """#1686 review: `_blocking_checks` must separate a still-running analyzer
+    from a failed one (the ping depends on it), treat every non-green
+    conclusion as failed (the shared green set, `startup_failure` included),
+    and never report the conveyor's own run."""
+
+    def checks(self, rows):
+        with mock.patch.object(orchestrator, "api", side_effect=lambda p: (
+                {"head": {"sha": "abc123"}} if p.startswith("pulls/")
+                else {"check_runs": rows})):
+            return orchestrator._blocking_checks(7)
+
+    @staticmethod
+    def row(name, slug, status="completed", conclusion="failure"):
+        return {"name": name, "status": status, "conclusion": conclusion,
+                "app": {"slug": slug}}
+
+    def test_states_and_conclusions(self):
+        out = self.checks([
+            self.row("Lint", "github-actions", conclusion="success"),
+            self.row("Codacy Static Code Analysis", "codacy-production", status="in_progress",
+                     conclusion=None),
+            self.row("CodeFactor", "codefactor-io", conclusion="cancelled"),
+            self.row("SonarCloud Code Analysis", "sonarqubecloud", conclusion="timed_out"),
+            self.row("orchestrate", "github-actions", conclusion="cancelled"),
+        ])
+        self.assertEqual(out, [
+            ("Codacy Static Code Analysis", "codacy-production", "pending"),
+            ("CodeFactor", "codefactor-io", "failed"),
+            ("SonarCloud Code Analysis", "sonarqubecloud", "failed"),
+        ])
+
+    def test_neutral_and_skipped_are_green(self):
+        self.assertEqual(self.checks([
+            self.row("a", "x", conclusion="neutral"),
+            self.row("b", "x", conclusion="skipped"),
+        ]), [])
+
+
+class TestHeadScanAgreement(unittest.TestCase):
+    """#1686 review: readiness and the ping share one scan, so the blocker
+    named/pinged is always the one that withheld readiness (a `startup_failure`
+    can no longer be failed to the ping and green to the decision)."""
+
+    def test_one_scan_feeds_both_and_they_agree(self):
+        runs = [
+            {"name": "verify", "status": "completed", "conclusion": "success",
+             "app": {"slug": "github-actions"}},
+            {"name": "CodeFactor", "status": "completed",
+             "conclusion": "startup_failure", "app": {"slug": "codefactor-io"}},
+        ]
+        reads = []
+
+        def fake_api(path):
+            reads.append(path)
+            if path.startswith("pulls/"):
+                return {"head": {"sha": "abc123"}}
+            return {"check_runs": runs}
+
+        with mock.patch.object(orchestrator, "api", fake_api):
+            scan = orchestrator._head_scan(7)
+            # the shared scan is used as-is: no second read, same decision
+            self.assertFalse(orchestrator._effective_ready(7, "unstable", scan))
+
+        self.assertEqual(reads, [
+            "pulls/7",
+            "commits/abc123/check-runs?per_page=100",
+        ])
+        self.assertEqual(scan, ("abc123", [
+            ("CodeFactor", "codefactor-io", "failed"),
+        ]))
 
 
 class TestRepairConsumedWithoutPush(unittest.TestCase):
@@ -1811,7 +1938,7 @@ class TestReadinessClearsRepairState(unittest.TestCase):
                 mock.patch.object(orchestrator, "_label_applied_at",
                                   lambda n, name: "2026-11-23T02:55:00Z"), \
                 mock.patch.object(orchestrator, "_effective_ready",
-                                  lambda n, m: True), \
+                                  lambda n, m, scan=None: True), \
                 mock.patch.object(orchestrator, "AUTO_MERGE", False), \
                 mock.patch.object(orchestrator, "_has_marker",
                                   lambda cs, m: False), \
@@ -1908,7 +2035,7 @@ class TestReadinessStateLabelGuards(unittest.TestCase):
                 mock.patch.object(orchestrator, "_label_applied_at",
                                   lambda n, name: label_at), \
                 mock.patch.object(orchestrator, "_effective_ready",
-                                  lambda n, m: True), \
+                                  lambda n, m, scan=None: True), \
                 mock.patch.object(orchestrator, "AUTO_MERGE", False), \
                 mock.patch.object(orchestrator, "_has_marker",
                                   lambda cs, m: False), \

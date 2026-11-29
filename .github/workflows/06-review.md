@@ -88,9 +88,55 @@ Full-peer review, like a human senior reviewer would:
   branch, never close, never merge.
 - Carry prior findings between rounds (re-derived against the current
   diff; empty diffs are always a hard abort, never a pass).
-- If the diff passes your review AND CI (`verify`) is green AND no
-  `security/blocked` label is present, add `status/ready-to-merge` —
-  the human decides the merge itself.
+
+**External findings are input, never a verdict.** Before you decide, read what
+analyzers already reported on THIS head:
+
+- every review on the PR — `gh api --paginate
+  repos/$GITHUB_REPOSITORY/pulls/<number>/reviews` — whoever posted it;
+- every inline review comment —
+  `gh api --paginate repos/$GITHUB_REPOSITORY/pulls/<number>/comments`;
+- every non-green check's annotations —
+  `gh api --paginate repos/$GITHUB_REPOSITORY/check-runs/<id>/annotations`.
+
+`$GITHUB_REPOSITORY` is exported by the runtime; `<number>` is the PR this run
+was triggered from (`aw_context` on a relay dispatch, the event payload
+otherwise) — never interpolate an undefined `$N`.
+
+Rules that make this safe:
+
+- **Page everything.** One page silently drops findings, and the dropped one
+  is by construction the one you never see.
+- **Anchor to the head.** A review or inline finding counts only when its
+  `commit_id` is the current head sha. An annotation carries no
+  `commit_id` — its anchor is the check run's own `head_sha`. Anything older
+  is stale by construction: say you dropped it and why.
+- **Only finished checks are evidence.** A check still `queued`/`in_progress`
+  is neither a pass nor a finding: name it as pending in the verdict and let
+  the next round read it only if one is fired (`/review`, or the conveyor's
+  once-per-head readiness ping, ADR-0023); never wait on it — a round is
+  bounded.
+- Two tiers, and the tier assignment is yours: **blocking** = the analyzer's
+  high/critical severity, or a red quality gate on this PR's new code;
+  **non-blocking** = everything else. Style nits are never blocking.
+- Fold the blocking ones into YOUR verdict and, where a line exists, post
+  them as your own `create-pull-request-review-comment` — the repair lane
+  reads your findings, not the vendor's thread (#1685).
+- Never parse a vendor's web UI or its summary prose. "Resolve issues before
+  merging" is not a verdict; if the only evidence is a red check with no
+  readable finding, report the check name and stop there.
+- A third-party review never issues a verdict and never fires a repair —
+  that boundary is ADR-0023, and it is why `codacy-production[bot]` cannot
+  open a 1200-credit session (#1631).
+- If you drop an external finding, name it and say why in the verdict: a
+  dropped finding must not resurface silently next round.
+- If the diff passes your review AND CI (`verify`) is green AND no check on
+  the head is red AND no `security/blocked` label is present, add
+  `status/ready-to-merge` — the human decides the merge itself. A red
+  external gate withholds the label even when you judged its finding
+  non-blocking: the conveyor pings the owner once per head (ADR-0023), so
+  both artifacts agree on who withholds readiness. Pending is not red — name
+  it and carry on.
 - Zero findings is still an output: if you have nothing to report, end
   with `safeoutputs noop '{"message":"review: no findings"}'` — never exit
   silently (an empty safe-output record files a false `[aw]` warning issue,

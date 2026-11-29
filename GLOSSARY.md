@@ -14,6 +14,18 @@ _Avoid_: worker, fixer, build agent
 A review agent run that reviews a pull request and reports findings. Independent of the Builder by design — never edits code, never merges.
 _Avoid_: critic, checker, self-review
 
+**Review finding**:
+A comment a Reviewer posts on a pull request — inline on a line, or in its verdict body. The repair lane's work list comes from the Reviewer's findings, never from a vendor's thread.
+_Avoid_: finding (unqualified — **FINDINGS** is the probe record), comment, note
+
+**External finding**:
+What a third-party analyzer (Codacy, SonarCloud, CodeFactor) reports about a pull request — inline review comments, check annotations, or a red quality gate. Input to the Reviewer, which re-derives it, assigns blocking/non-blocking and adopts the blocking ones as Review findings (ADR-0023). An External finding is never a **Verdict** and never fires a repair.
+_Avoid_: linter finding, bot review, gate failure (a red check is evidence, not a finding)
+
+**Verdict**:
+The Reviewer's machine-readable decision on a pull request — `**Verdict: blocker**` or `**Verdict:** no blockers`. Only a Reviewer issues one: the conveyor reads it to fire a repair, and no external source can produce it.
+_Avoid_: review result, pass/fail (those describe a check, not a decision)
+
 **Agent run**:
 One headless agent invocation, bounded by hard caps (max turns, wall-clock timeout). The unit of cost and retry.
 _Avoid_: session, job (job = the CI wrapper, not the agent invocation)
@@ -171,8 +183,11 @@ The delivered-story re-fire class: machinery re-applies `status/planned` to stor
 _Avoid_: duplicate-PR bug, re-arm bug (an owner re-arm is the legitimate override, not the fault), label race
 
 **Gate**:
-The mechanical post-run check that issues an Agent run's verdict. Delivery is the verdict: a run whose Delivery succeeded is a success even if the agent narrated nothing. Missing agent narration is a loud warning, never verdict-flipping.
-_Avoid_: CI gate, quality gate
+The mechanical post-run check that issues an Agent run's verdict. Delivery is the verdict: a run whose Delivery succeeded is a success even if the agent narrated nothing. Missing agent narration is a loud warning, never verdict-flipping. Distinct from a **Readiness gate** (below), which is about a PR's checks, not a run's.
+
+**Readiness gate**:
+The set of check conclusions on a PR's head that withholds readiness — 06-review does not add `status/ready-to-merge` while any check on the head is red, and the conveyor's `_effective_ready()` withholds its readiness stamp on the blocked/unstable path for any non-green check except its own `orchestrate`. So a red third-party analyzer holds the PR even though it is not a branch-protection requirement. The conveyor names the holder and pings the owner once per head (ADR-0023); a `clean` head has no non-green check, so there is nothing to name. Naming is part of the contract: "not ready" alone cannot distinguish a stalled analyzer from a red gate.
+_Avoid_: gate (that is the run verdict), merge gate, approval
 
 **Task run**:
 An Agent run executing a fully specified issue (labeled `ready-for-agent`) with a generic prompt — the issue body is the task spec. May apply non-trigger labels only. (The Builder runtime was removed with the `agent-runtime` action, #361 / ADR-0004.)
