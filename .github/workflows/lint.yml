@@ -187,7 +187,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      # Full history: the version gate below needs a merge base, and a depth-1
+      # checkout of the PR merge ref has none (both sides are grafted roots, so
+      # `BASE...HEAD` dies with "no merge base" — observed on #1684).
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - name: No legacy Plugin() classes or pass-through provider files
         run: |
           # WatchPorn/FullPorner/Mangoporn keep Plugin(context) — context-requiring
@@ -206,5 +211,40 @@ jobs:
             [[ -n "$bad" ]] && { echo "legacy Plugin() class found:"; echo "$bad"; }
             [[ -n "$passthrough" ]] && { echo "pass-through provider file found:"; echo "$passthrough"; }
             echo "::error::Register inline BasePlugin() at the bottom of the provider file (issue #169, ADR-0002)"
+            exit 1
+          fi
+      - name: No provider version edits (versions are bumped on main)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # A PR lands code, never a version number (ADR-0022): `version-bump.yml`
+          # owns `version = N` on main and measures main against its own last bump
+          # commit, so a PR-side edit is either double-bumped or silently skipped —
+          # and it is what dragged a version line into every provider diff (#1673).
+          # Three-dot: only this PR's own changes, never main's commits the
+          # branch happens to be behind (a two-dot tree diff would read main's
+          # bumps as removals). --diff-filter=M: EDITS only — adding a provider
+          # is legal and its initial `version = 1` must not read as a bump.
+          # Fail closed on anything unreadable. A depth-1 base fetch used to
+          # graft the base into a root here, so the three-dot diff died with
+          # "no merge base" and the gate read that as "no offenders" — a red
+          # gate passing silently (#1684). The checkout above is full-history
+          # for the same reason: the base must be a real ancestor.
+          if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+            git fetch --quiet --no-tags origin "$BASE_SHA" || true
+            if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+              echo "::error::PR base $BASE_SHA is not in this checkout — refusing to pass the version gate on unreadable state"
+              exit 1
+            fi
+          fi
+          if ! diff=$(git diff -U0 --diff-filter=M "$BASE_SHA"...HEAD -- '*/build.gradle.kts'); then
+            echo "::error::could not diff $BASE_SHA...HEAD — refusing to pass the version gate on unreadable state"
+            exit 1
+          fi
+          offenders=$(printf '%s\n' "$diff" \
+            | grep -E '^[+-][[:space:]]*version[[:space:]]*=[[:space:]]*[0-9]+' || true)
+          if [[ -n "$offenders" ]]; then
+            echo "$offenders" | head -20
+            echo "::error::A PR must not change a provider 'version =' line — version-bump.yml bumps on main (ADR-0022). Drop the version edit and let the lane bump it after merge."
             exit 1
           fi
