@@ -77,70 +77,11 @@ jobs:
           echo "base=$base" >> "$GITHUB_OUTPUT"
           echo "version-bump: baseline $(git log -1 --format='%h %s' "$base")"
 
-      - name: Classify affected providers
-        id: affected
-        env:
-          BASE_SHA: ${{ steps.base.outputs.base }}
-        run: |
-          # One classification contract, shared with the build gate (#919):
-          # none | <Provider> lines | ALL, where ALL means every provider
-          # because a shared/** or root Gradle change reaches all of them
-          # (ADR-0002). Fail closed: an unclassifiable range writes nothing
-          # rather than guessing ALL.
-          if [[ ! -f scripts/affected-set.sh ]]; then
-            echo "::error::scripts/affected-set.sh missing — cannot classify, writing nothing"
-            exit 1
-          fi
-          args=()
-          # shared/src/test/** cannot reach a .cs3: ask the classifier to
-          # ignore it so a test-only merge does not bump every provider.
-          if grep -q -- '--ignore-shared-tests' scripts/affected-set.sh; then
-            args=(--ignore-shared-tests)
-          fi
-          if ! affected=$(git diff --name-only "$BASE_SHA"..HEAD \
-                            | bash scripts/affected-set.sh "${args[@]}"); then
-            echo "::error::affected-set.sh could not classify $BASE_SHA..HEAD"
-            exit 1
-          fi
-          echo "version-bump: affected [$(printf '%s' "$affected" | tr '\n' ' ')]"
-          {
-            echo "set<<AFFECTED_SET_EOF"
-            printf '%s\n' "$affected"
-            echo "AFFECTED_SET_EOF"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Bump affected providers
-        id: bump
-        if: steps.affected.outputs.set != '' && steps.affected.outputs.set != 'none'
-        env:
-          AFFECTED: ${{ steps.affected.outputs.set }}
-          BASE_SHA: ${{ steps.base.outputs.base }}
-        run: |
-          if [[ ! -f scripts/bump-provider-versions.sh ]]; then
-            echo "::error::scripts/bump-provider-versions.sh missing — writing nothing"
-            exit 1
-          fi
-          # The note records the baseline this increment was computed from. It
-          # must differ per tick: the bumper leaves a line alone when it already
-          # carries --note, so a constant note would freeze a provider after its
-          # first bump. It is also the repo's `// #<issue>: <what changed>` style.
-          note="#921: version bump (main $(git rev-parse --short "$BASE_SHA"))"
-          changed=$(printf '%s\n' "$AFFECTED" \
-            | bash scripts/bump-provider-versions.sh --note "$note")
-          if [[ -z $changed ]]; then
-            echo "bumped=false" >> "$GITHUB_OUTPUT"
-            echo "version-bump: no version to move — no commit"
-            exit 0
-          fi
-          echo "bumped=true" >> "$GITHUB_OUTPUT"
-          printf 'version-bump: bumped\n%s\n' "$changed"
-
       - name: Mint machinery App token
         id: app
         env:
           GH_AW_IGNORE_IF_MISSING_PRIVATE_KEY: ${{ secrets.MACHINERY_APP_KEY }}
         if: >-
-          steps.bump.outputs.bumped == 'true' &&
           vars.MACHINERY_APP_CLIENT_ID != '' &&
           env.GH_AW_IGNORE_IF_MISSING_PRIVATE_KEY != ''
         uses: actions/create-github-app-token@v3.3.0
@@ -153,17 +94,64 @@ jobs:
           # bump lane out of issues, PRs and workflows under the App identity.
           permission-contents: write
 
-      - name: Commit and push to main
-        if: steps.bump.outputs.bumped == 'true'
+      - name: Bump and push to main
         env:
           BASE_SHA: ${{ steps.base.outputs.base }}
           REPO: ${{ github.repository }}
-          # This step is the only place the App token is exposed; every earlier
-          # step ran without a credential and checkout never persisted one.
+          # This step is the only place the App token is exposed: every earlier
+          # step ran without a credential, checkout never persisted one, and
+          # this workflow checks out `main` — never a PR branch's own scripts.
           PUSH_TOKEN: ${{ steps.app.outputs.token || github.token }}
         run: |
+          set -uo pipefail
+
+          # The note records the baseline this increment was computed from. It
+          # must differ per tick: the bumper leaves a line alone when it already
+          # carries --note, so a constant note would freeze a provider after its
+          # first bump. It is also the repo's `// #<issue>: <what changed>` style.
+          NOTE="#921: version bump (main $(git rev-parse --short "$BASE_SHA"))"
+
+          # Classify + bump over <base>..HEAD, printing the bumped files.
+          # Re-run after a rejected push: the rebase pulls in commits merged
+          # meanwhile, and providers those touched must be bumped in THIS
+          # commit — the next tick measures from it, so anything older than it
+          # is never looked at again (review finding, #1684). Idempotent: a
+          # line already carrying NOTE is left alone, so the second pass only
+          # touches the newcomers.
+          compute() {
+            local base=$1 args=() affected
+            if [[ ! -f scripts/affected-set.sh || ! -f scripts/bump-provider-versions.sh ]]; then
+              echo "::error::classifier or bumper missing — writing nothing"
+              return 1
+            fi
+            # shared/src/test/** cannot reach a .cs3: ask the classifier to
+            # ignore it so a test-only merge does not bump every provider.
+            if grep -q -- '--ignore-shared-tests' scripts/affected-set.sh; then
+              args=(--ignore-shared-tests)
+            fi
+            # Fail closed: an unclassifiable range writes nothing rather than
+            # guessing ALL.
+            if ! affected=$(git diff --name-only "$base"..HEAD \
+                              | bash scripts/affected-set.sh "${args[@]}"); then
+              echo "::error::affected-set.sh could not classify $base..HEAD — writing nothing"
+              return 1
+            fi
+            echo "version-bump: affected [$(printf '%s' "$affected" | tr '\n' ' ')]" >&2
+            if [[ -z $affected || $affected == none ]]; then
+              return 0
+            fi
+            printf '%s\n' "$affected" | bash scripts/bump-provider-versions.sh --note "$NOTE"
+          }
+
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          changed=$(compute "$BASE_SHA") || exit 1
+          if [[ -z $changed ]]; then
+            echo "version-bump: no version to move — no commit"
+            exit 0
+          fi
+          printf 'version-bump: bumped\n%s\n' "$changed"
 
           git add -u
           staged=$(git diff --cached --name-only)
@@ -183,19 +171,22 @@ jobs:
 
           git commit -m "chore(version): bump providers changed since $(git rev-parse --short "$BASE_SHA") [skip version-bump]"
           # Linear history is a branch rule, so a merge landing mid-run rejects
-          # this push. Re-apply on the new head and retry: providers that merge
-          # touched are picked up by the next tick (the baseline becomes this
-          # commit), so a rebase here can never double-bump. Giving up is safe
-          # too — the next tick recomputes from the same baseline.
+          # this push. Re-apply on the new head, recompute, and retry. Giving up
+          # is safe too: the next tick retries from the same baseline.
           for attempt in 1 2 3; do
             if git push "https://x-access-token:${PUSH_TOKEN}@github.com/${REPO}.git" \
                  HEAD:refs/heads/main; then
               echo "version-bump: pushed $(git rev-parse --short HEAD) (attempt $attempt)"
               exit 0
             fi
-            echo "::warning::push rejected (attempt $attempt) — re-applying on the new head"
+            echo "::warning::push rejected (attempt $attempt) — recomputing on the new head"
             git fetch --quiet "https://x-access-token:${PUSH_TOKEN}@github.com/${REPO}.git" main
             git rebase --quiet FETCH_HEAD
+            compute "$BASE_SHA" >/dev/null || exit 1
+            git add -u
+            if [[ -n $(git diff --cached --name-only) ]]; then
+              git commit --quiet --amend --no-edit
+            fi
           done
           echo "::error::could not push the bump after 3 attempts — the next tick retries from the same baseline"
           exit 1

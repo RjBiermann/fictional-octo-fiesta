@@ -187,7 +187,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      # Full history: the version gate below needs a merge base, and a depth-1
+      # checkout of the PR merge ref has none (both sides are grafted roots, so
+      # `BASE...HEAD` dies with "no merge base" — observed on #1684).
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - name: No legacy Plugin() classes or pass-through provider files
         run: |
           # WatchPorn/FullPorner/Mangoporn keep Plugin(context) — context-requiring
@@ -216,11 +221,27 @@ jobs:
           # owns `version = N` on main and measures main against its own last bump
           # commit, so a PR-side edit is either double-bumped or silently skipped —
           # and it is what dragged a version line into every provider diff (#1673).
-          # Three-dot diff: only this PR's own changes, never main's commits the
-          # branch happens to be behind. -U0 keeps the match on the changed lines,
-          # so a context line that merely sits next to a version line cannot trip it.
-          git fetch --quiet --no-tags --depth=1 origin "$BASE_SHA"
-          offenders=$(git diff -U0 "$BASE_SHA"...HEAD -- '*/build.gradle.kts' \
+          # Three-dot: only this PR's own changes, never main's commits the
+          # branch happens to be behind (a two-dot tree diff would read main's
+          # bumps as removals). --diff-filter=M: EDITS only — adding a provider
+          # is legal and its initial `version = 1` must not read as a bump.
+          # Fail closed on anything unreadable. A depth-1 base fetch used to
+          # graft the base into a root here, so the three-dot diff died with
+          # "no merge base" and the gate read that as "no offenders" — a red
+          # gate passing silently (#1684). The checkout above is full-history
+          # for the same reason: the base must be a real ancestor.
+          if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+            git fetch --quiet --no-tags origin "$BASE_SHA" || true
+            if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+              echo "::error::PR base $BASE_SHA is not in this checkout — refusing to pass the version gate on unreadable state"
+              exit 1
+            fi
+          fi
+          if ! diff=$(git diff -U0 --diff-filter=M "$BASE_SHA"...HEAD -- '*/build.gradle.kts'); then
+            echo "::error::could not diff $BASE_SHA...HEAD — refusing to pass the version gate on unreadable state"
+            exit 1
+          fi
+          offenders=$(printf '%s\n' "$diff" \
             | grep -E '^[+-][[:space:]]*version[[:space:]]*=[[:space:]]*[0-9]+' || true)
           if [[ -n "$offenders" ]]; then
             echo "$offenders" | head -20
