@@ -12,14 +12,15 @@ to end on #1673.
   It measures `main` against the **last bump commit it wrote**, classifies
   that range with the shared contract (`scripts/affected-set.sh`), and
   increments every affected provider in **one** commit pushed straight to
-  `main`. That commit is what re-triggers Build, and Build is what publishes
-  `plugins.json`.
+  `main` (subject to the branch gate below). That commit is what re-triggers
+  Build, and Build is what publishes `plugins.json`.
 - **The measurement is the state.** There is no per-merge bookkeeping: the
   baseline is the marker `[skip version-bump]` on the previous bump commit's
   *subject* (never the body — a squashed PR body quotes its own bump commit,
-  which matched a body-wide grep). A missed, failed or rejected run is
+  which matched a body-wide grep). A missed or transiently failed run is
   repaired by the next tick, and N merges between ticks cost one commit and
-  one build.
+  one build — **except a protection rejection**, which repeats identically on
+  every tick until the ruleset bypass exists (see Consequences).
 - **Bootstrap**: no marker yet → baseline is the root commit, which
   classifies `ALL` and bumps the fleet exactly once.
 
@@ -45,10 +46,14 @@ Bumping inside the PR branch made the version a race between the PR and
 - Clients see a new version only after the next tick, not at merge. That
   latency is the price of the model; `workflow_dispatch` is the lever.
 - The bump commit is the only machinery commit that lands on `main` without
-  a PR. Linear history is a branch rule, so it is a single-parent commit;
-  `required_pull_request_reviews` is unset, so the push is legal, and the
-  push race with a concurrent merge is handled by re-applying on the new head
-  and, failing that, the next tick.
+  a PR. Linear history is a branch rule, so it is a single-parent commit —
+  but **`main`'s required status checks reject a direct push** (`GH006: 7 of
+  7 required status checks are expected`, run 46231393858): required checks
+  gate pushes, not only merges. The checks must therefore live in a
+  repository ruleset that lists the machinery App in `bypass_actors`
+  (`actor_type: Integration`); classic protection has no App bypass, only
+  `enforce_admins`. Until that ruleset exists this lane cannot publish, and
+  it stops on the first rejection instead of retrying a permanent one.
 - `APPROVE_ALLOWLIST` needs no `Version bump` entry (there are no PR runs to
   approve) — the narrower fix in #1682 becomes moot.
 - **Enforcement, not just convention**: the `plugin-shape` gate (a required
