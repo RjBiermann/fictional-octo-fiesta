@@ -621,21 +621,22 @@ def _repair_label_present(labels):
 # (ADR-0023), so a red one holds readiness until the reviewer rules on it.
 FIRST_PARTY_APP_SLUGS = frozenset({"github-actions", "github-advanced-security"})
 
+# One definition of "green" for readiness and for the readiness ping: a check
+# is green only when it finished success/neutral/skipped. Anything else is
+# pending (still running) or failed — `startup_failure` included, so a
+# workflow that crashed before doing any work cannot be green to the decision
+# and failed to the name printed/pinged (#1686 review).
+GREEN_CONCLUSIONS = frozenset({"success", "neutral", "skipped"})
 
-def _blocking_checks(num):
-    """(name, app slug, state) of every non-green check on the head,
-    `orchestrate` excluded. State is "pending" for anything still running and
-    "failed" for a finished check that is not green — the two are not
-    interchangeable: a pending analyzer is not a finding, and pinging on it
-    would burn the once-per-head marker before the real failure lands."""
-    d = api(f"pulls/{num}") or {}
-    sha = ((d.get("head") or {}).get("sha") or "")
-    if not sha:
-        return []
-    cr = api(f"commits/{sha}/check-runs?per_page=100") or {}
-    green = ("success", "neutral", "skipped")
+
+def _check_blockers(check_runs):
+    """(name, app slug, state) of every non-green check, `orchestrate`
+    excluded. State is "pending" for anything still running and "failed" for a
+    finished check that is not green — the two are not interchangeable: a
+    pending analyzer is not a finding, and pinging on it would burn the
+    once-per-head marker before the real failure lands."""
     out = []
-    for c in (cr.get("check_runs") or []):
+    for c in (check_runs or []):
         name = c.get("name") or "?"
         if name in SELF_CHECK_NAMES:
             continue
@@ -643,9 +644,27 @@ def _blocking_checks(num):
         # REST check-run status is lowercase (queued/in_progress/completed).
         if (c.get("status") or "").lower() != "completed":
             out.append((name, slug, "pending"))
-        elif (c.get("conclusion") or "").lower() not in green:
+        elif (c.get("conclusion") or "").lower() not in GREEN_CONCLUSIONS:
             out.append((name, slug, "failed"))
     return out
+
+
+def _head_scan(num):
+    """(head sha, blockers) from ONE read of the head's check runs. Readiness
+    and the readiness ping share this scan, so they cannot disagree about what
+    is green, and a sweep already near the secondary rate limit makes one read
+    instead of three (#1686 review)."""
+    d = api(f"pulls/{num}") or {}
+    sha = ((d.get("head") or {}).get("sha") or "")
+    if not sha:
+        return "", []
+    cr = api(f"commits/{sha}/check-runs?per_page=100") or {}
+    return sha, _check_blockers(cr.get("check_runs"))
+
+
+def _blocking_checks(num):
+    """(name, app slug, state) of every non-green check on the head."""
+    return _head_scan(num)[1]
 
 
 def _external_findings_ping(num, sha, blocking):
@@ -675,33 +694,22 @@ def _external_findings_ping(num, sha, blocking):
                       f"holding the PR.")
 
 
-def _effective_ready(num, mstate):
+def _effective_ready(num, mstate, scan=None):
     """A PR is effectively ready when every check finished green/skipped.
     Bot PRs sit `blocked`/`unstable` forever (skipped gh-aw head-sha runs,
     missing human approval), so `clean` alone never fires the readiness
     ping. Treat blocked/unstable as ready iff no check is pending or
-    failed — the only thing left blocking is then the human approval."""
+    failed — the only thing left blocking is then the human approval.
+
+    `scan` is the shared `_head_scan()` result when the caller already has it;
+    otherwise it is read here. Either way the decision and the ping use the
+    same definition of green (#1686 review)."""
     if mstate == "clean":
         return True
     if mstate not in ("blocked", "unstable"):
         return False
-    d = api(f"pulls/{num}") or {}
-    sha = ((d.get("head") or {}).get("sha") or "")
-    if not sha:
-        return False
-    cr = api(f"commits/{sha}/check-runs?per_page=100") or {}
-    bad = ("failure", "timed_out", "cancelled", "action_required", "stale")
-    for c in (cr.get("check_runs") or []):
-        if (c.get("name") or "") in SELF_CHECK_NAMES:
-            continue
-        # REST check-run status is lowercase (queued/in_progress/completed);
-        # comparing raw "COMPLETED" never matched, so the blocked/unstable
-        # readiness path always failed and no readiness ping ever fired.
-        if (c.get("status") or "").lower() != "completed":
-            return False
-        if (c.get("conclusion") or "").lower() in bad:
-            return False
-    return True
+    sha, blockers = scan if scan is not None else _head_scan(num)
+    return bool(sha) and not blockers
 
 
 def _pr_labels_map(nums):
@@ -814,12 +822,14 @@ def merge_readiness():
                 continue
             print(f"[orchestrator] PR #{num}: status/fixing cleared — verdict "
                   f"is not a blocker")
-        if not _effective_ready(num, mstate):
-            blocking = _blocking_checks(num)
+        # One scan feeds both the readiness decision and the name/ping, so
+        # the headline cannot disagree with the checks that triggered it.
+        scan = ("", []) if mstate == "clean" else _head_scan(num)
+        if not _effective_ready(num, mstate, scan):
+            sha, blocking = scan
             names = ", ".join(n for n, _, _ in blocking) or "unknown"
             print(f"[orchestrator] PR #{num}: mergeable_state={mstate} — not ready ({names})")
-            _external_findings_ping(num, ((d.get("head") or {}).get("sha") or ""),
-                                    blocking)
+            _external_findings_ping(num, sha, blocking)
             continue
         if AUTO_MERGE:
             # ADR-0017 gate decision (post-merge review): auto-merge may only

@@ -15,11 +15,14 @@ Issue #1685; found while triaging the review lanes (#1684).
 - **The repair lane reads the verdict, nothing else.** 07-fix-loop fixes what
   06 carried and never a linter nit 06 dropped.
 - **A third-party review never triggers a round**, and never issues a verdict.
-  A red external check still withholds `status/ready-to-merge` (it is a
-  Readiness gate), so the conveyor names the holding check and pings the owner
-  **once per head**, and only when every blocker is third-party. That is the
-  deadlock this ADR closes: readiness held by Codacy, no lane acting, nobody
-  told.
+  A red external check still withholds readiness (it is a Readiness gate): 06
+  does not add `status/ready-to-merge` while any check on the head is red, and
+  the conveyor's `_effective_ready()` withholds its readiness stamp, names the
+  holding check and pings the owner **once per head**, only when every blocker
+  is third-party. The naming/ping runs on the blocked/unstable path; a
+  `clean` head has no non-green check, so there is nothing to name. That is
+  the deadlock this ADR closes: readiness held by Codacy, no lane acting,
+  nobody told.
 
 ## Why
 

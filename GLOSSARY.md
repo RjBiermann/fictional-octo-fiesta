@@ -186,7 +186,7 @@ _Avoid_: duplicate-PR bug, re-arm bug (an owner re-arm is the legitimate overrid
 The mechanical post-run check that issues an Agent run's verdict. Delivery is the verdict: a run whose Delivery succeeded is a success even if the agent narrated nothing. Missing agent narration is a loud warning, never verdict-flipping. Distinct from a **Readiness gate** (below), which is about a PR's checks, not a run's.
 
 **Readiness gate**:
-The set of check conclusions on a PR's head that withholds `status/ready-to-merge` — `_effective_ready()` counts every check except the conveyor's own `orchestrate`, so a red third-party analyzer holds readiness even though it is not a branch-protection requirement. Naming the holder is part of the contract: "not ready" alone cannot distinguish a stalled analyzer from a red gate.
+The set of check conclusions on a PR's head that withholds readiness — 06-review does not add `status/ready-to-merge` while any check on the head is red, and the conveyor's `_effective_ready()` withholds its readiness stamp on the blocked/unstable path for any non-green check except its own `orchestrate`. So a red third-party analyzer holds the PR even though it is not a branch-protection requirement. The conveyor names the holder and pings the owner once per head (ADR-0023); a `clean` head has no non-green check, so there is nothing to name. Naming is part of the contract: "not ready" alone cannot distinguish a stalled analyzer from a red gate.
 _Avoid_: gate (that is the run verdict), merge gate, approval
 
 **Task run**:
