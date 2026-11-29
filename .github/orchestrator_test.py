@@ -1672,6 +1672,58 @@ class TestHeadScanAgreement(unittest.TestCase):
         ]))
 
 
+class TestHandDeliveryEligibility(unittest.TestCase):
+    """#1689: `maint/…` PRs never reached readiness or conflict_watch, because
+    `_agent_pr()` keys on the AGENT identities — so the owner's own PRs had no
+    ready signal and no mechanical conflict resolve (#1678 was rebased by
+    hand). The wider predicate uses `_fixable_pr()`'s trust anchor, the owner
+    identity, and nothing else."""
+
+    @staticmethod
+    def pr(login, ref, draft=False):
+        return {"number": 1686, "draft": draft, "user": {"login": login},
+                "head": {"ref": ref}}
+
+    def test_an_owner_hand_delivery_is_eligible(self):
+        self.assertTrue(orchestrator._machinery_eligible_pr(
+            self.pr(orchestrator.OWNER, "maint/external-findings-1685")))
+
+    def test_an_agent_delivery_stays_eligible(self):
+        self.assertTrue(orchestrator._machinery_eligible_pr(
+            self.pr("rjbiermann-machinery[bot]", "devloop/issue-1512-x")))
+
+    def test_a_foreign_maint_branch_is_not(self):
+        self.assertFalse(orchestrator._machinery_eligible_pr(
+            self.pr("someone-else", "maint/takeover")))
+
+    def test_the_owner_on_an_agent_shaped_branch_is_not_widened(self):
+        # only the hand-delivery shape is admitted; widening beyond it would
+        # change what conflict_watch and readiness assume about a branch
+        self.assertFalse(orchestrator._machinery_eligible_pr(
+            self.pr(orchestrator.OWNER, "feature/random")))
+
+    def test_a_draft_is_never_eligible(self):
+        self.assertFalse(orchestrator._machinery_eligible_pr(
+            self.pr(orchestrator.OWNER, "maint/x", draft=True)))
+
+    def test_readiness_now_reaches_an_owner_hand_delivery(self):
+        labelled, pinged = [], []
+        pr = self.pr(orchestrator.OWNER, "maint/external-findings-1685")
+        with mock.patch.object(orchestrator, "open_pulls", lambda: [pr]), \
+                mock.patch.object(orchestrator, "_pr_labels_map", lambda n: {}), \
+                mock.patch.object(orchestrator, "_effective_ready", lambda n, s, scan: True), \
+                mock.patch.object(orchestrator, "api", lambda p: (
+                    [] if "/comments" in p else {"mergeable_state": "clean"})), \
+                mock.patch.object(orchestrator, "label_issue",
+                                  lambda n, label: labelled.append((n, label))), \
+                mock.patch.object(orchestrator, "post_comment",
+                                  lambda n, b: pinged.append(b)), \
+                mock.patch.object(orchestrator, "print", lambda *a, **k: None):
+            orchestrator.merge_readiness()
+        self.assertIn((1686, "status/ready-to-merge"), labelled)
+        self.assertTrue(pinged and "ready" in pinged[0])
+
+
 class TestRepairConsumedWithoutPush(unittest.TestCase):
     """#1482 / #1485: a comment-only repair consumes, but only a run for
     THIS PR — the repo-wide run list alone let another PR's repair mark the

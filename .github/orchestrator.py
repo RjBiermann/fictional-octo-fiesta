@@ -739,7 +739,7 @@ def _pr_labels_map(nums):
 
 
 def merge_readiness():
-    prs = [pr for pr in open_pulls() if _agent_pr(pr)]
+    prs = [pr for pr in open_pulls() if _machinery_eligible_pr(pr)]
     label_map = _pr_labels_map([p["number"] for p in prs])
     for pr in prs:
         num = pr["number"]
@@ -1500,6 +1500,9 @@ def _delivered_branch_pat(num):
 # selfcheck-session shapes). machinery identifies agent PRs by these
 # prefixes AND the bot author — a human PR never matches both.
 AGENT_BRANCHES = ("devloop/issue-", "ai/issue-", "fix/")
+# The owner's own delivery shape; see _machinery_eligible_pr(). The prefix is a
+# convention, so the author check is what carries the trust, not this tuple.
+HAND_DELIVERY_BRANCHES = ("maint/",)
 
 
 def _machinery_login(pr):
@@ -1527,6 +1530,23 @@ def _agent_pr(pr):
             and ((pr.get("user") or {}).get("login") == "github-actions[bot]"
                  or _machinery_login(pr))
             and pr.get("head", {}).get("ref", "").startswith(AGENT_BRANCHES))
+
+
+def _machinery_eligible_pr(pr):
+    """PRs the sweeper's state machine may act on: agent deliveries plus the
+    owner's hand-deliveries on a `maint/` branch.
+
+    #1689: a `maint/…` PR is filtered out of `merge_readiness()` and
+    `conflict_watch()` by `_agent_pr()`'s authorship check, so it never got
+    `status/ready-to-merge` and a conflict on one got no mechanical resolve
+    (#1678 was rebased by hand). The trust anchor is the one `_fixable_pr()`
+    already uses — the owner identity, not the branch shape. Nothing about
+    authorship changes here: the merge decision stays the owner's
+    (ADR-0018), and `approve_companion_runs()` keeps its own stricter gate."""
+    return _agent_pr(pr) or (not pr.get("draft")
+                             and (pr.get("user") or {}).get("login") == OWNER
+                             and pr.get("head", {}).get("ref", "").startswith(
+                                 HAND_DELIVERY_BRANCHES))
 
 
 def _fixable_pr(pr):
@@ -2677,7 +2697,7 @@ def conflict_watch():
     owner ping kept on the thread as the last-resort call to action."""
     # merge-tree + plumbing need up-to-date refs; branch fetches happen per-PR
     _pl(["git", "fetch", "origin", "main"])
-    pulls = [pr for pr in open_pulls() if _agent_pr(pr)]
+    pulls = [pr for pr in open_pulls() if _machinery_eligible_pr(pr)]
     label_map = _pr_labels_map([p["number"] for p in pulls])
     for pr in pulls:
         num = pr["number"]
