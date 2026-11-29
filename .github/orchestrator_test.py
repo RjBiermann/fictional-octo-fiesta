@@ -1545,6 +1545,93 @@ class TestBlockedReportNotRefired(unittest.TestCase):
                  body="## S5 report\n\nfirst attempt blocked, retried fine.")]))
 
 
+class TestExternalFindingsPing(unittest.TestCase):
+    """#1685: a red third-party analyzer withheld readiness and nothing acted on
+    what it reported — on #1684 Codacy's three findings never reached a lane.
+    ADR-0023 puts them in 06's verdict; the conveyor's job is to say WHICH
+    check is holding the PR, once per head, so the silence ends in a decision.
+    A pending analyzer is neither a finding nor a failure: pinging on it would
+    burn the per-head marker before the real failure lands (#1686 review)."""
+
+    SHA = "c1826884b41e0e7d5a4b0f9a2c1d3e4f5a6b7c8d"
+
+    def ping(self, blocking, comments=()):
+        posted = []
+        with mock.patch.object(orchestrator, "comments", lambda n: list(comments)), \
+                mock.patch.object(orchestrator, "post_comment",
+                                  lambda n, b: posted.append(b)), \
+                mock.patch.object(orchestrator, "print"):
+            orchestrator._external_findings_ping(1684, self.SHA, blocking)
+        return posted
+
+    def test_a_lone_third_party_failure_pings_once_per_head(self):
+        posted = self.ping([("Codacy Static Code Analysis", "codacy-production", "failed")])
+        self.assertEqual(len(posted), 1)
+        self.assertIn("Codacy Static Code Analysis", posted[0])
+        self.assertIn(self.SHA[:12], posted[0])
+
+    def test_the_same_head_is_not_pinged_twice(self):
+        marker = {"body": f"{orchestrator.MARK} external findings hold readiness "
+                           f"at `{self.SHA[:12]}`: Codacy Static Code Analysis."}
+        self.assertEqual(
+            self.ping([("CodeFactor", "codefactor-io", "failed")], [marker]), [])
+
+    def test_a_pending_analyzer_does_not_ping_yet(self):
+        self.assertEqual(
+            self.ping([("Codacy Static Code Analysis", "codacy-production", "pending")]), [])
+        # …and a mixed pending+failed set is not a settled verdict either
+        self.assertEqual(
+            self.ping([("Codacy Static Code Analysis", "codacy-production", "failed"),
+                       ("CodeFactor", "codefactor-io", "pending")]), [])
+
+    def test_a_first_party_red_keeps_it_quiet(self):
+        # machinery's own check is visible in its run; a ping would be noise
+        self.assertEqual(self.ping([("verify", "github-actions", "failed")]), [])
+        self.assertEqual(self.ping([("verify", "github-actions", "failed"),
+                                    ("CodeFactor", "codefactor-io", "failed")]), [])
+
+    def test_no_blockers_no_ping(self):
+        self.assertEqual(self.ping([]), [])
+
+
+class TestBlockingChecks(unittest.TestCase):
+    """#1686 review: `_blocking_checks` must separate a still-running analyzer
+    from a failed one (the ping depends on it), treat every non-green
+    conclusion as failed, and never report the conveyor's own run."""
+
+    def checks(self, rows):
+        with mock.patch.object(orchestrator, "api", side_effect=lambda p: (
+                {"head": {"sha": "abc123"}} if p.startswith("pulls/")
+                else {"check_runs": rows})):
+            return orchestrator._blocking_checks(7)
+
+    @staticmethod
+    def row(name, slug, status="completed", conclusion="failure"):
+        return {"name": name, "status": status, "conclusion": conclusion,
+                "app": {"slug": slug}}
+
+    def test_states_and_conclusions(self):
+        out = self.checks([
+            self.row("Lint", "github-actions", conclusion="success"),
+            self.row("Codacy Static Code Analysis", "codacy-production", status="in_progress",
+                     conclusion=None),
+            self.row("CodeFactor", "codefactor-io", conclusion="cancelled"),
+            self.row("SonarCloud Code Analysis", "sonarqubecloud", conclusion="timed_out"),
+            self.row("orchestrate", "github-actions", conclusion="cancelled"),
+        ])
+        self.assertEqual(out, [
+            ("Codacy Static Code Analysis", "codacy-production", "pending"),
+            ("CodeFactor", "codefactor-io", "failed"),
+            ("SonarCloud Code Analysis", "sonarqubecloud", "failed"),
+        ])
+
+    def test_neutral_and_skipped_are_green(self):
+        self.assertEqual(self.checks([
+            self.row("a", "x", conclusion="neutral"),
+            self.row("b", "x", conclusion="skipped"),
+        ]), [])
+
+
 class TestRepairConsumedWithoutPush(unittest.TestCase):
     """#1482 / #1485: a comment-only repair consumes, but only a run for
     THIS PR — the repo-wide run list alone let another PR's repair mark the
