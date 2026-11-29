@@ -12,14 +12,15 @@ to end on #1673.
   It measures `main` against the **last bump commit it wrote**, classifies
   that range with the shared contract (`scripts/affected-set.sh`), and
   increments every affected provider in **one** commit pushed straight to
-  `main`. That commit is what re-triggers Build, and Build is what publishes
-  `plugins.json`.
+  `main` (subject to the branch gate below). That commit is what re-triggers
+  Build, and Build is what publishes `plugins.json`.
 - **The measurement is the state.** There is no per-merge bookkeeping: the
   baseline is the marker `[skip version-bump]` on the previous bump commit's
   *subject* (never the body — a squashed PR body quotes its own bump commit,
-  which matched a body-wide grep). A missed, failed or rejected run is
+  which matched a body-wide grep). A missed or transiently failed run is
   repaired by the next tick, and N merges between ticks cost one commit and
-  one build.
+  one build — **except a protection rejection**, which repeats identically on
+  every tick until the ruleset bypass exists (see Consequences).
 - **Bootstrap**: no marker yet → baseline is the root commit, which
   classifies `ALL` and bumps the fleet exactly once.
 

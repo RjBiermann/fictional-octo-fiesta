@@ -174,20 +174,23 @@ jobs:
           # this push. Re-apply on the new head, recompute, and retry. Giving up
           # is safe too: the next tick retries from the same baseline.
           #
-          # A protection rejection is NOT that race: `GH006 ... required status
-          # checks are expected` means the branch requires checks a direct push
-          # can never carry, so every retry and every later tick fails
-          # identically (#1687, run 46231393858). Stop after one and name the
-          # unblock instead of burning the loop.
+          # A protection rejection is NOT that race: `GH006`/`GH013` means the
+          # branch gate refused a direct push, so every retry and every later
+          # tick fails identically (#1687, run 46231393858). Stop after one and
+          # name the observed cause instead of burning the loop.
           for attempt in 1 2 3; do
             if push_out=$(git push "https://x-access-token:${PUSH_TOKEN}@github.com/${REPO}.git" \
                  HEAD:refs/heads/main 2>&1); then
               echo "version-bump: pushed $(git rev-parse --short HEAD) (attempt $attempt)"
               exit 0
             fi
-            echo "$push_out" | tail -4
-            if grep -qE 'GH006|protected branch (hook )?declin' <<<"$push_out"; then
-              echo "::error::refs/heads/main rejected the bump: required status checks block direct pushes. The checks must live in a repository ruleset that lists the machinery App as a bypass actor (actor_type Integration) — classic protection has no App bypass. Until then this lane cannot publish (ADR-0022, #1687)."
+            printf '%s\n' "$push_out"
+            if grep -qE 'GH006|GH013|protected branch (hook )?declin|repository rule' <<<"$push_out"; then
+              if grep -qiE 'required status checks?.*expected' <<<"$push_out"; then
+                echo "::error::refs/heads/main rejected the bump: required status checks block direct pushes. The checks must live in a repository ruleset that lists the machinery App as a bypass actor (actor_type Integration) — classic protection has no App bypass. Until then this lane cannot publish (ADR-0022, #1687)."
+              else
+                echo "::error::refs/heads/main rejected the bump: the branch protection/ruleset gate refuses a direct push and this run's token cannot bypass it. Check first that the machinery App token mint step succeeded (PUSH_TOKEN falls back to github.token, which can never be a bypass actor), then the gate's rules and bypass actors (ADR-0022, #1687)."
+              fi
               exit 1
             fi
             echo "::warning::push rejected (attempt $attempt) — recomputing on the new head"
