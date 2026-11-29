@@ -208,3 +208,22 @@ jobs:
             echo "::error::Register inline BasePlugin() at the bottom of the provider file (issue #169, ADR-0002)"
             exit 1
           fi
+      - name: No provider version edits (versions are bumped on main)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # A PR lands code, never a version number (ADR-0022): `version-bump.yml`
+          # owns `version = N` on main and measures main against its own last bump
+          # commit, so a PR-side edit is either double-bumped or silently skipped —
+          # and it is what dragged a version line into every provider diff (#1673).
+          # Three-dot diff: only this PR's own changes, never main's commits the
+          # branch happens to be behind. -U0 keeps the match on the changed lines,
+          # so a context line that merely sits next to a version line cannot trip it.
+          git fetch --quiet --no-tags --depth=1 origin "$BASE_SHA"
+          offenders=$(git diff -U0 "$BASE_SHA"...HEAD -- '*/build.gradle.kts' \
+            | grep -E '^[+-][[:space:]]*version[[:space:]]*=[[:space:]]*[0-9]+' || true)
+          if [[ -n "$offenders" ]]; then
+            echo "$offenders" | head -20
+            echo "::error::A PR must not change a provider 'version =' line — version-bump.yml bumps on main (ADR-0022). Drop the version edit and let the lane bump it after merge."
+            exit 1
+          fi

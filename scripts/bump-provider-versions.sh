@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
 # Provider version bumper — affected provider list → incremented `version` lines
-# (issue #921, epic #910; PR-time automation, see .github/workflows/version-bump.yml).
+# (issue #921, epic #910; main-side automation, see .github/workflows/version-bump.yml
+# and ADR-0022 — a PR never bumps a version).
 #
 # CONTRACT (one stable output the workflow consumes):
 #

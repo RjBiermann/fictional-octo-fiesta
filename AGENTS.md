@@ -12,7 +12,7 @@ Reference extension repos (for patterns, not to be ported wholesale): https://gi
 
 Every provider directory contains:
 
-- `build.gradle.kts` — sets `version`, `authors`, `language`, `description`, `status`, `tvTypes = listOf("NSFW")`, and `iconUrl`. Bump `version` when the provider changes.
+- `build.gradle.kts` — sets `version`, `authors`, `language`, `description`, `status`, `tvTypes = listOf("NSFW")`, and `iconUrl`. **Never edit `version` in a PR** — `version-bump.yml` owns that line on `main` (cron + dispatch, ADR-0022) and the `plugin-shape` gate rejects a PR that touches it.
 - `src/main/AndroidManifest.xml` — minimal manifest.
 - `src/main/kotlin/...` — Kotlin sources.
   - `<Provider>.kt` — the `MainAPI` implementation (search, load, home) **plus** the

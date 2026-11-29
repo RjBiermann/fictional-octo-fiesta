@@ -20,7 +20,8 @@ seen live is a guess.
 3. **Fix**: minimal change; default scope is the provider's directory, but the fix follows
    the evidence, not the boundary: if the diff shows the break is in a **shared** HostRegistry
    adapter or shared Parse function (providers route streams through both — ADR-0002), fix it
-   there with its Parse test red → green, and bump the version of every affected provider.
+   there with its Parse test red → green. Every affected provider is republished by the
+   bump lane, not by this PR — see the `version` rule below.
    Otherwise update selectors/URLs/parsing per the evidence inside the provider's directory.
    Follow the new-provider skill's implementation rules (real API signatures,
    per-item try/catch, extractor ladder). **API-conformance probe (cheap, during
@@ -35,10 +36,9 @@ seen live is a guess.
    exposes: if the provider doesn't populate helper-backed fields the site provides
    (`addPoster`, `addQuality`, `addScore`, `addDuration`, `addActors`, `recommendations`
    — see cloudstream-api.md Helpers) or doesn't emit sources FINDINGS shows the site
-   serving, fix that too — a fix PR must leave the provider data-complete, not just unbroken. **Bump `version` in `build.gradle.kts` — repo
-   rule, no exceptions.** When the fix changes parsing, update the Fixture from fresh FINDINGS
-   and take the Parse-function test red → green before touching the provider (TDD-first,
-   ADR-0005).
+   serving, fix that too — a fix PR must leave the provider data-complete, not just unbroken. **Never touch `version` in `build.gradle.kts` — no exceptions.** `version-bump.yml`
+   owns that line on `main` (cron + dispatch, ADR-0022) and the `plugin-shape` gate fails a
+   PR that adds or removes a provider `version =` line. **Do** update the Fixture and take the Parse-function test red → green when the fix changes parsing (TDD-first, ADR-0005).
 4. **Rebuild + verify** (new-provider build loop, verify-provider skill): `./gradlew
    <Name>:make` clean and `./gradlew <Name>:test` green, then `verify.sh` PASS with ≥5 varied
    video URLs (and `--related-selector` when the site exposes related videos) against the fixed
@@ -51,4 +51,5 @@ seen live is a guess.
 
 - Never fix what you can't reproduce or observe (no speculative rewrites).
 - If the whole site is gone or moved domains, say so in the PR — that's a finding, not a failure.
-- Keep the change self-contained: one provider directory, one `version` bump.
+- Keep the change self-contained: one provider directory, one behavioural change — and no
+  `version` edit (the bump lane measures `main` itself).
