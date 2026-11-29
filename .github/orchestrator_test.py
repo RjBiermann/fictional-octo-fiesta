@@ -2454,6 +2454,15 @@ class TestApprovalQueryIsOneCall(unittest.TestCase):
             [self._pr(1, "devloop/issue-1-a")])
         self.assertEqual(approved, [])
 
+    def test_version_bump_is_approved(self):
+        """#1681: approving the bumper is the difference between the PR's
+        versions matching the fleet (review blocked #1673 for exactly the
+        opposite) and a repair round hand-bumping them into drift."""
+        calls, approved, _ = self._run(
+            [{"id": 14, "name": "Version bump", "head_branch": "devloop/issue-1-a"}],
+            [self._pr(1, "devloop/issue-1-a")])
+        self.assertTrue(approved and approved[0].endswith("/runs/14/approve"))
+
     def test_no_parked_runs_costs_no_pr_scan(self):
         calls, approved, open_pulls = self._run([], [self._pr(1, "devloop/issue-1-a")])
         self.assertEqual(approved, [])

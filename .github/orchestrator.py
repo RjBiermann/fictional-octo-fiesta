@@ -260,6 +260,12 @@ APPROVE_ALLOWLIST = [
     "99-ci", "Lint", "CodeQL Advanced", "CodeQL",
     "Security scan (08+09 merged)",
     "Automatic Dependency Submission (Gradle)",
+    # #1681: the allowlist predates #921's workflow, so its runs parked
+    # "for human" forever and the sanctioned bumper never ran on an agent
+    # PR — versions were hand-bumped by repair rounds instead and drifted
+    # against main's own bumps (#1673 round 3). The bumper's commit-marker
+    # loop guard holds against an App push, so approving it cannot repeat.
+    "Version bump",
 ]
 
 # gh-aw's own pipeline runs on bot PR branches also land in
