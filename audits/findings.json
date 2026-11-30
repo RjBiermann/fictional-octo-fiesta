@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "note": "Machine source of truth for the provider fleet audit. drift_confirmed counts only closed issues CONFIRMED as drift/broken (Suspected findings closed as false positives are exclusions, never occurrences). Audits update this file; the lint (scripts/check-findings.sh) must pass before delivery.",
-  "updated": "2026-11-26",
+  "updated": "2026-11-30",
   "last_runs": [
     {
       "id": "run1",
@@ -648,6 +648,19 @@
       "findings_filed": 0,
       "standing_issue": null,
       "false_positives": []
+    },
+    {
+      "id": "run1695",
+      "issue": 1695,
+      "date": "2026-11-30",
+      "kind": "playback verification (S2 of #1693)",
+      "verdict": "ok",
+      "tier": "plain-curl",
+      "escalation_tier": "not needed (no challenge: plain-curl answered home/search/video/get_file/CDN)",
+      "canaries": "not run \u2014 this is a story-scoped playback verification, not a fleet audit sweep; the canary set is unchanged by this run",
+      "findings_filed": 0,
+      "standing_issue": null,
+      "false_positives": []
     }
   ],
   "providers": {
@@ -1039,15 +1052,15 @@
     "Neporn": {
       "site": "neporn.com",
       "verdict": "ok",
-      "reason": "S17 video-source pass 2026-11-24: every D3 type the site exposes answered plain-curl (latest/popular/top-rated/categories/tags all pageable to their last page with disjoint p1/p2; genres absent, old absent as an ordering with KVS sort_by ignored and /oldest/ 404, its oldest content sampled from the latest deep tail p1690); 15 sampled videos resolved end-to-end via flashvars.video_url -> get_file/<id>_720p.mp4 -> 302 data00X.neporn.com/remote_control.php -> 206 video/mp4 (ftyp isom); 41-page quality sweep shows a single 720p rendition catalogue-wide with no video_alt_url*, so the _720p->P720 mapping is exact; no third-party embed host (only the site's own /embed/<id>), HostRegistry not on this path; tokenless get_file 403 = known session-bound class; 0 conditions confirmed, 0 findings filed, no code change, version stays 23",
+      "reason": "playback verification 2026-11-30 (S2 of #1693, story #1695) for the #1694 dual-emit fix (merged PR #1697, cb2fd27): provider unchanged in this run. Both links the fix emits were asserted live on 5 videos sampled across /latest-updates/ p1+p2 and /search/anal/ p1 \u2014 get_file (?v-acctoken) 302s to data00X.neporn.com/remote_control.php, and that resolved target answers 206 video/mp4 with Content-Range bytes 0-64/<size> + Accept-Ranges: bytes (un-ranged GET 200 video/mp4). Both 302 and 206 hold with and without Referer and under Chrome/OkHttp/Firefox UAs, so the reported 2004 (ERROR_CODE_IO_BAD_HTTP_STATUS) is NOT reproducible at the HTTP layer: the condition is Suspected (D8), in-app playback unverified and left to the maintainer's merge check, no confirmed condition and no code change here. acctoken decoded: base64 record hash|expiry|field3|neporn.com|0|<ip>|hash2 \u2014 TTL exactly 7200 s (2 h) measured against the response Date on 5 mints, and the IP field equals the requester's egress IP, which is what the isCasting carve-out rests on (a phone-minted URL cannot serve a receiver on another address, so cast gets the get_file link only and must follow the 302). Token is per-file and per-requester: stripping it 403s, transplanting another video's token 403s. verify.sh run twice (once per emitted link, --stream-url position-matched): search p1 24 + async p2 24 disjoint, home p1+p2 24+24, 5 video pages 200 (div.player, related 21-22), tags/year/duration all-or-none, all six LoadResponse fields populated, every stream leg 206 video/mp4. Adjudicated instrument artifacts only: poster surface variant (card 500x282/N.jpg frame vs load og:image preview.jpg composite \u2014 poster_path normalizes filename tokens, never a size-shaped directory; same class as #301/#648) and /remote_control.php path flattening (CDN identity is ?file=, stripped by url_path). actors NOTE = pydom cannot evaluate a tag-less descendant (.name) + the pre-adjudicated #648 video_models:'' variance. No quick-search endpoint (recorded absence). Pre-existing red unrelated to Neporn: BuildGatingWiringTest 5/5 on main at cb2fd27 (CI Build run 46356627996) = #1696, .github/workflows root cause, out of scope for agents.",
       "tier": "plain-curl",
       "surfaces": {
-        "home": "200 (/latest-updates/ 24+24 p1/p2 disjoint, 1690 pages, last page 4)",
+        "home": "200 (/latest-updates/ p1+p2, 24+24 cards, 0 href overlap)",
         "search": "200 (24 cards p1, async from_videos=2 p2 24 disjoint; slug p2 404)",
-        "video": "200 x15 (tags/categories info-content, JSON-LD duration+uploadDate)",
-        "stream": "get_file 302 -> 206 video/mp4",
+        "video": "200 x5 (div.player, tags/year/duration all-or-none, related 21-22, JSON-LD duration+uploadDate)",
+        "stream": "get_file 302 -> data00X.neporn.com/remote_control.php -> 206 video/mp4 (Range + Accept-Ranges); un-ranged 200 video/mp4",
         "quick_search": "absent",
-        "streams": "302 -> 206 video/mp4 x15"
+        "streams": "10/10 emitted links 206 video/mp4 (5 resolved CDN + 5 get_file via 302)"
       },
       "issue": null,
       "standing_issue": null,
