@@ -15,7 +15,7 @@ development path; every check the pipeline runs, an agent can run.
 - `AGENTS.md` — the binding working rules. Read it before planning anything here.
 - `docs/adr/` — the numbered decisions; read the ones touching your area. `GLOSSARY.md` — domain vocabulary, and the terms it says to avoid.
 - `.pi/skills/` — the domain skills provider work goes through: site-probe → fix/new-provider → verify-provider.
-- `.agents/skills/bmad-*` + `_bmad/` — the BMad planning track (AGENTS.md § BMad planning track). Installer-managed: `bmad install` rewrites both, so never hand-edit outside `_bmad/custom/`.
+- `.agents/skills/bmad-*` + `_bmad/` — the BMad planning track (AGENTS.md § BMad planning track). Installer-managed: re-running the installer (6.12.4, `_bmad/_config/manifest.yaml`) rewrites both, so never hand-edit outside `_bmad/custom/`.
 - `audits/findings.json` — the standing provider-findings registry (fleet audit state), not a report.
 - Planning and review documents this module produces: `_bmad-output/` (`planning-artifacts/`, `implementation-artifacts/`, `test-artifacts/`). Never inside a provider directory.
 
