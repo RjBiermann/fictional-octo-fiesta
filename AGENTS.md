@@ -2,6 +2,18 @@
 
 Guidance for coding agents working in this repository.
 
+<!-- bmad:context -->
+<!-- Verified 2026-11-30 against db7baa0. Managed by bmad-project-context: edits inside this block are replaced on refresh. Everything outside the markers is retained as-is. -->
+
+BMad runs on top of the rules below, never instead of them. Planning and review
+documents land in `_bmad-output/`; project knowledge is `docs/project-context.md` — an
+index of this file, `GLOSSARY.md` and `docs/adr/`, kept a pointer rather than a second
+copy. Delivery stays with the gh-aw lane: an `ai-*`-labelled issue is fixed through the
+pipeline, not through `bmad-build`.
+
+Installation facts, entry point and override rules: see **BMad planning track** below.
+<!-- /bmad:context -->
+
 ## Project overview
 
 A [CloudStream](https://github.com/recloudstream/cloudstream) extension repo containing 30 NSFW (18+) video providers. Each top-level directory (e.g. `EPorner/`, `MissAV/`) is one Gradle subproject that compiles to a `.cs3` plugin. New providers are added to **this repo** as new directories — never as separate repos.
@@ -146,3 +158,23 @@ Default canonical triage label vocabulary. See `docs/agents/triage-labels.md`.
 ### Domain docs
 
 Single-context: `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+
+### BMad planning track
+
+BMad is installed at `.agents/skills/bmad-*` (54 skills) with its state in `_bmad/`
+(config: `_bmad/config.toml`, catalog: `_bmad/_config/bmad-help.csv`). Entry point is
+`bmad-help` — it reads the catalog, the config and this repo's artifacts and names the
+next step. Planning outputs land in `_bmad-output/` (`planning-artifacts/`,
+`implementation-artifacts/`, `test-artifacts/`), never in a provider directory.
+
+Those skills are discovered by the agent at session start, so their descriptions ride in
+every lane's prompt alongside `.pi/skills/`, and `bmad-help` is model-invocable there too.
+
+`_bmad/config.toml` is installer-managed (a reinstall overwrites it); durable answers go
+in `_bmad/custom/config.toml` (committed) or `config.user.toml` (gitignored). Skills invoke
+`_bmad/scripts/*` as `uv run <script>`; the scripts are stdlib-only Python, so `python3
+<script>` works where `uv` is absent. This pipeline's runners have `python3` but install no
+`uv`, so a BMad skill run inside a lane needs `uv` added first.
+
+BMad owns planning and review documents; the gh-aw lane still owns delivery — an
+`ai-*`-labelled issue is fixed through the pipeline, not through `bmad-build`.
