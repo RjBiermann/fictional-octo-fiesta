@@ -167,6 +167,9 @@ BMad is installed at `.agents/skills/bmad-*` (54 skills) with its state in `_bma
 next step. Planning outputs land in `_bmad-output/` (`planning-artifacts/`,
 `implementation-artifacts/`, `test-artifacts/`), never in a provider directory.
 
+Those skills are discovered by the agent at session start, so their descriptions ride in
+every lane's prompt alongside `.pi/skills/`, and `bmad-help` is model-invocable there too.
+
 `_bmad/config.toml` is installer-managed (a reinstall overwrites it); durable answers go
 in `_bmad/custom/config.toml` (committed) or `config.user.toml` (gitignored). Skills invoke
 `_bmad/scripts/*` as `uv run <script>`; the scripts are stdlib-only Python, so `python3

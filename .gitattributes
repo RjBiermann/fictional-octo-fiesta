@@ -2,9 +2,12 @@
 
 # Vendored BMad: `bmad install` rewrites these trees wholesale, so nothing in them is
 # first-party code (ADR-0009 pins the agent toolchain rather than patching it). Marking
-# them keeps GitHub's stats and diff view honest, and is the only in-repo signal the
-# analyzers have — CodeFactor documents exclusions as web-UI only, Codacy is scoped by
-# .codacy.yml. PR #1692 carries ~312k upstream lines here; without this every PR that
-# touches the tree buries its own diff.
+# them keeps GitHub's stats and diff view honest — PR #1692 carried ~312k upstream lines
+# here, and without this every PR touching the tree buries its own diff. It does NOT green
+# CodeFactor, which was measured on that PR and ignores these attributes; its exclusions
+# are web-UI only (Settings → Ignore Files). Codacy is scoped by .codacy.yml.
 .agents/skills/bmad-*/** linguist-vendored linguist-generated
 _bmad/** linguist-vendored linguist-generated
+# `_bmad/custom/` is the one hand-edited part of that state — it is this repo's override
+# file, not installer output, so the vendor mark stops here.
+_bmad/custom/** -linguist-vendored -linguist-generated
