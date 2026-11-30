@@ -101,25 +101,119 @@ class Neporn : MainAPI() {
         // KVS flashvars: single source, e.g. video_url: 'https://neporn.com/get_file/.../41865_720p.mp4/?v-acctoken=...'
         // Shared grammar (audit finding 1): same default keys, first-match, distinct.
         val sources = KvsFlashvars.videoSources(html)
-        for (src in sources) {
+        // Issue #1693/#1694: `get_file` is the fragile hop — Cloudflare-fronted 302 to a signed,
+        // IP-bound `data00X.neporn.com` URL. Resolve it here with the app's own session and emit
+        // the CDN URL first, `get_file` second (a player that can follow the 302 still works).
+        //
+        // Casting is the deliberate divergence from FreePornVideos (#1464), which never resolves:
+        // the acctoken encodes the *requesting IP*, so a URL minted from the phone is useless to a
+        // TV receiver fetching from its own address — it must follow the 302 itself. One extra
+        // resolution per play is bounded by Neporn shipping a single 720p rendition (no per-tier
+        // anti-leech budget like FPV's ~25), so resolving is a one-request cost, not a loop. The
+        // resolution is scoped to that first (live: only) source for the same reason — a future
+        // multi-rendition page needs a bounded per-tier decision here, not a blind loop.
+        val cdnUrl = if (isCasting) null else sources.firstOrNull()?.let { resolveCdn(it, data) }
+        val links = Parse.streamLinks(html, data, cdnUrl)
+        for (link in links) {
             callback(
                 newExtractorLink(
                     source = name,
-                    name = name,
-                    url = src,
+                    name = link.name,
+                    url = link.url,
                     type = ExtractorLinkType.VIDEO
                 ) {
-                    this.referer = mainUrl
-                    this.quality = if (src.contains("_720p")) Qualities.P720.value else Qualities.Unknown.value
+                    // Older clients read `referer`; current ones merge `headers`.
+                    this.referer = data
+                    this.headers = link.headers
+                    this.quality = link.quality
                 }
             )
         }
-        return sources.isNotEmpty()
+        return links.isNotEmpty()
     }
+
+    /**
+     * The flashvars `get_file` hop answers `302` to the signed `data00X.neporn.com` mp4 URL the
+     * player needs (issue #1693): resolving it app-side keeps the fragile, WAF/bot-managed hop
+     * out of the player's own fetch path, which is the class that fails as
+     * `2004 ERROR_CODE_IO_BAD_HTTP_STATUS`. The redirect is deliberately not followed — the
+     * Location is all we need, and following it would stream the whole mp4 body through the app.
+     * Null on any failure (no 3xx, unreadable Location, exception): the caller then emits the
+     * `get_file` link on its own rather than dropping the source.
+     */
+    private suspend fun resolveCdn(getFileUrl: String, pageUrl: String): String? = runCatching {
+        val headers = Parse.streamHeaders(pageUrl)
+        val res = app.get(getFileUrl, headers = headers, referer = pageUrl, allowRedirects = false)
+        if (res.code !in 300..399) return@runCatching null
+        // okhttp3.Headers is case-insensitive, so the redirect target reads as "location".
+        res.headers["location"]?.trim()?.takeIf { it.isNotEmpty() }?.let { fixUrlNull(it) }
+    }.getOrNull()
 }
+
+/**
+ * One stream candidate handed to the player: [quality] is the CloudStream enum value and
+ * [headers] are the ones the signed hop is checked against. Pure data — the HTTP session
+ * lives in the provider (`Neporn.resolveCdn`), never here, so the list stays unit-testable.
+ */
+data class StreamLink(
+    val url: String,
+    val name: String,
+    val quality: Int,
+    val headers: Map<String, String>
+)
 
 /** Pure parsing, testable against live-page fixtures. */
 object Parse {
+    /**
+     * Desktop Chrome. The `get_file`/`data00X` hops are Cloudflare/nginx-fronted and a
+     * datacenter UA is exactly the difference the probe saw, so the player inherits a
+     * browser identity instead of OkHttp's default (#1694).
+     */
+    const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+    /** Label carried on every emitted link (the Parse seam holds no MainAPI instance). */
+    private const val LINK_NAME = "Neporn"
+
+    /**
+     * Issue #1693/#1694: build the player-facing link list from the page's flashvars.
+     *
+     * [cdnUrl] is the `get_file` 302 already resolved by the provider's own session (or null
+     * when it was not resolved / not wanted). With it, the pair is `[cdn, get_file]` so a player
+     * that cannot follow the redirect starts at the working URL and one that can still falls
+     * back; without it, the `get_file` hop is emitted alone. Blank/absent flashvars always
+     * yield an empty list — a resolved URL never invents a source the page did not advertise.
+     */
+    fun streamLinks(html: String, pageUrl: String, cdnUrl: String?): List<StreamLink> {
+        val headers = streamHeaders(pageUrl)
+        val resolved = cdnUrl?.trim()?.takeIf { it.isNotEmpty() }
+        return KvsFlashvars.videoSources(html).flatMapIndexed { index, src ->
+            // Quality still comes from the `_720p` filename token (the site ships no
+            // `video_url_text` label); unchanged from the pre-#1694 mapping.
+            val quality = if (src.contains("_720p")) Qualities.P720.value else Qualities.Unknown.value
+            // The resolved token belongs to the first (on Neporn: only) rendition; never
+            // duplicate it onto the alternates.
+            buildList {
+                if (index == 0 && resolved != null) add(StreamLink(resolved, LINK_NAME, quality, headers))
+                add(StreamLink(src, LINK_NAME, quality, headers))
+            }
+        }
+    }
+
+    /**
+     * Headers for both hops: the signed URL is referer-checked against the *video page* (not the
+     * bare `mainUrl`), `Origin` is the site origin, and the UA is a browser one. [pageUrl] is the
+     * `data` string the provider was loaded with.
+     */
+    fun streamHeaders(pageUrl: String): Map<String, String> = mapOf(
+        "Referer" to pageUrl,
+        "Origin" to originOf(pageUrl),
+        "User-Agent" to USER_AGENT
+    )
+
+    /** `https://neporn.com/video/1/x/` -> `https://neporn.com`; falls back to the known origin. */
+    private fun originOf(pageUrl: String): String =
+        Regex("""^https?://[^/]+""").find(pageUrl)?.value ?: "https://neporn.com"
+
     // Regression #301: the model anchor's .text() also concatenates the .button-info
     // span (member's video count, e.g. "Marica Hase 32") — read only the .name span.
     fun actors(doc: Document): List<String> =
