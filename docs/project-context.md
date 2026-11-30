@@ -13,7 +13,7 @@ development path; every check the pipeline runs, an agent can run.
 ## Where things are
 
 - `AGENTS.md` — the binding working rules. Read it before planning anything here.
-- `docs/adr/` — 23 numbered decisions; read the ones touching your area. `GLOSSARY.md` — domain vocabulary, and the terms it says to avoid.
+- `docs/adr/` — the numbered decisions; read the ones touching your area. `GLOSSARY.md` — domain vocabulary, and the terms it says to avoid.
 - `.pi/skills/` — the domain skills provider work goes through: site-probe → fix/new-provider → verify-provider.
 - `audits/findings.json` — the standing provider-findings registry (fleet audit state), not a report.
 - Planning and review documents this module produces: `_bmad-output/` (`planning-artifacts/`, `implementation-artifacts/`, `test-artifacts/`). Never inside a provider directory.

@@ -3,7 +3,7 @@
 Guidance for coding agents working in this repository.
 
 <!-- bmad:context -->
-<!-- Verified 2026-11-30 against cc416a20. Managed by bmad-project-context: edits inside this block are replaced on refresh. Everything outside the markers is retained as-is. -->
+<!-- Verified 2026-11-30 against db7baa0. Managed by bmad-project-context: edits inside this block are replaced on refresh. Everything outside the markers is retained as-is. -->
 
 BMad runs on top of the rules below, never instead of them. Planning and review
 documents land in `_bmad-output/`; project knowledge is `docs/project-context.md` — an
@@ -169,9 +169,9 @@ next step. Planning outputs land in `_bmad-output/` (`planning-artifacts/`,
 
 `_bmad/config.toml` is installer-managed (a reinstall overwrites it); durable answers go
 in `_bmad/custom/config.toml` (committed) or `config.user.toml` (gitignored). The skills
-shell out to `uv` + `python3` for `_bmad/scripts/`. The devcontainer provides both; CI
-runners provide neither, so a BMad skill run inside a pipeline lane needs `uv` installed
-there first.
+shell out to `_bmad/scripts/*` — stdlib-only Python, run as `uv run <script>` by the skills
+and directly as `python3 <script>` where `uv` is absent. Neither `uv` nor `python3` comes
+with the CI runners here, so a BMad skill run inside a pipeline lane needs one added first.
 
 BMad owns planning and review documents; the gh-aw lane still owns delivery — an
 `ai-*`-labelled issue is fixed through the pipeline, not through `bmad-build`.

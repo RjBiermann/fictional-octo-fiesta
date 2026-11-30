@@ -7,7 +7,6 @@ bmad_builder_output_folder: "{project-root}/skills"
 bmad_builder_reports: "{project-root}/skills/reports"
 
 # Core Configuration Values
-user_name: My Lord
 project_name: fictional-octo-fiesta
 communication_language: English
 document_output_language: English

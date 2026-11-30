@@ -19,7 +19,6 @@ test_review_output: _bmad-output/test-artifacts/test-reviews
 trace_output: _bmad-output/test-artifacts/traceability
 
 # Core Configuration Values
-user_name: My Lord
 project_name: fictional-octo-fiesta
 communication_language: English
 document_output_language: English

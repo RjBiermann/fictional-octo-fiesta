@@ -9,7 +9,6 @@ implementation_artifacts: "{project-root}/_bmad-output/implementation-artifacts"
 project_knowledge: "{project-root}/docs"
 
 # Core Configuration Values
-user_name: My Lord
 project_name: fictional-octo-fiesta
 communication_language: English
 document_output_language: English

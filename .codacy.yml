@@ -6,6 +6,11 @@
 # toolchain pinned, not patched). Excluding them is what keeps Codacy's "zero new
 # issues" gate meaningful for the code this repo owns — PR #1692 carried 65 upstream
 # findings, none on first-party code.
+#
+# CodeFactor has no in-repo config: its findings on the same trees are silenced only by
+# the repo's Settings -> Ignore Files patterns (`.agents/skills/*`, `_bmad/*`) — a
+# maintainer click, not a commit. Until that click lands, every PR touching the vendored
+# tree carries CodeFactor red.
 exclude_paths:
   - ".agents/skills/**"
   - "_bmad/**"
