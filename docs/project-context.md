@@ -34,5 +34,5 @@ development path; every check the pipeline runs, an agent can run.
 
 ## Known pitfalls
 
-- Root `build.gradle.kts` changes affect every provider and `shared/` is spliced into all of them: one broken shared file fails all 30 builds.
+- Root `build.gradle.kts` changes affect every provider and `shared/` is spliced into all of them: one broken shared file fails every build.
 - A provider with three or more closed drift issues is brittle by definition — harden structurally (multi-host fallback, shared/ fix), not with another selector swap. Four or more is Chronic: removal, and removal is a maintainer decision.

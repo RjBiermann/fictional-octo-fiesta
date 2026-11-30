@@ -169,7 +169,9 @@ next step. Planning outputs land in `_bmad-output/` (`planning-artifacts/`,
 
 `_bmad/config.toml` is installer-managed (a reinstall overwrites it); durable answers go
 in `_bmad/custom/config.toml` (committed) or `config.user.toml` (gitignored). The skills
-shell out to `uv` + `python3` for `_bmad/scripts/`, so both must stay on PATH.
+shell out to `uv` + `python3` for `_bmad/scripts/`. The devcontainer provides both; CI
+runners provide neither, so a BMad skill run inside a pipeline lane needs `uv` installed
+there first.
 
 BMad owns planning and review documents; the gh-aw lane still owns delivery — an
 `ai-*`-labelled issue is fixed through the pipeline, not through `bmad-build`.

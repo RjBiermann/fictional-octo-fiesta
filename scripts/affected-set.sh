@@ -43,9 +43,10 @@ FULL_PATHS=(".github/workflows/build.yml")
 # build gate never passes it, keeping its fail-closed `shared/** → ALL` verdict.
 IGNORE_SHARED_TESTS=0
 
-# Proven not to reach a built plugin: prose, audits, tooling, the pipeline's own docs.
-IGNORED_TOP_LEVEL=(.agents .github .pi audits docs scripts skills)
-IGNORED_ROOT_FILES=(.gitattributes .gitignore LICENSE skills-lock.json)
+# Proven not to reach a built plugin: prose, audits, tooling, the pipeline's own docs,
+# and BMad's state + planning output.
+IGNORED_TOP_LEVEL=(.agents .github .pi audits docs scripts skills _bmad _bmad-output)
+IGNORED_ROOT_FILES=(.gitattributes .gitignore LICENSE)
 
 # in_providers <name> <provider>...
 in_providers() {
