@@ -1,1 +1,10 @@
 .github/workflows/*.lock.yml linguist-generated=true
+
+# Vendored BMad: `bmad install` rewrites these trees wholesale, so nothing in them is
+# first-party code (ADR-0009 pins the agent toolchain rather than patching it). Marking
+# them keeps GitHub's stats and diff view honest, and is the only in-repo signal the
+# analyzers have — CodeFactor documents exclusions as web-UI only, Codacy is scoped by
+# .codacy.yml. PR #1692 carries ~312k upstream lines here; without this every PR that
+# touches the tree buries its own diff.
+.agents/skills/bmad-*/** linguist-vendored linguist-generated
+_bmad/** linguist-vendored linguist-generated
