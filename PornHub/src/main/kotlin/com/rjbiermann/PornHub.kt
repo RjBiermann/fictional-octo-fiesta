@@ -50,6 +50,19 @@ object Parse {
     val posterHeaders = mapOf("Referer" to "$BASE/")
 
     /**
+     * Desktop Chrome. The media CDN (`ev*.phncdn.com`) answers **`410`** to `okhttp/4.x` and
+     * `Lavf` while a browser UA — and `ExoPlayerLib` — get the bytes (FINDINGS-1701 §Header / UA
+     * isolation), so
+     * the player inherits a browser identity instead of OkHttp's default.
+     */
+    const val USER_AGENT =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
+            "Chrome/131.0.0.0 Safari/537.36"
+
+    /** Label carried on every [StreamLink] (the Parse seam holds no MainAPI instance). */
+    private const val LINK_NAME = "PornHub"
+
+    /**
      * The listing block. Scoping to `ul#videoCategory` is load-bearing: the header's
      * "Hottest" dropdown renders the same `li.pcVideoListItem` cards on every page, so a
      * bare `li.pcVideoListItem` would return those duplicates on every row and page.
@@ -331,6 +344,19 @@ object Parse {
     /** One playable source: [url] plus the height that carries the quality. */
     data class Stream(val url: String, val height: Int)
 
+    /**
+     * One player-facing source: [quality] is the CloudStream enum value, [name] the label
+     * [linkName] already emits, and [headers] the set the media CDN checks on the segment/mp4
+     * fetch ([streamHeaders]). Pure data — the HTTP session lives in the provider, never here, so
+     * the list stays unit-testable (ADR-0005).
+     */
+    data class StreamLink(
+        val url: String,
+        val name: String,
+        val quality: Int,
+        val headers: Map<String, String>,
+    )
+
     /** Parse function: watch-page HTML → the `var flashvars_<id>` config blob, or null. */
     fun flashvars(html: String): String? = FLASHVARS.find(html)?.groupValues?.get(1)
 
@@ -481,6 +507,74 @@ object Parse {
      */
     inline fun playableHls(streams: List<Stream>, isLive: (Stream) -> Boolean): List<Stream> =
         streams.filter(isLive)
+
+    /**
+     * Headers the media CDN checks below the master. [pageUrl] is the watch page the provider was
+     * loaded with (`data`), which is the Referer the segment/mp4 gate accepts, and `Origin` is
+     * that URL's own origin. Measured 2026-12-02 (FINDINGS-1701 §Gate matrix): the playlists are
+     * **ungated**, the media fetch needs `Referer` (a browser UA without one answers `404`) and
+     * needs a non-`okhttp`/non-`Lavf` UA (`410` otherwise). `Origin` is not load-bearing — it is
+     * sent because the Neporn precedent (#1697) sends it and it costs nothing.
+     */
+    fun streamHeaders(pageUrl: String): Map<String, String> = mapOf(
+        "Referer" to pageUrl,
+        "Origin" to originOf(pageUrl),
+        "User-Agent" to USER_AGENT,
+    )
+
+    /** `https://www.pornhub.com/view_video.php?viewkey=x` → `https://www.pornhub.com`. */
+    private fun originOf(pageUrl: String): String =
+        Regex("""^https?://[^/]+""").find(pageUrl)?.value ?: BASE
+
+    /**
+     * Parse function: an HLS playlist body → its first child URI, resolved against [baseUrl].
+     *
+     * The live master carries a **relative** child (`index-v1-a1.m3u8?validfrom=…` — a path plus
+     * a query, FINDINGS-1701 §Fixtures), but the resolver also has to take an absolute child and
+     * a query-only one, because a master that hands over an absolute variant URL is a shape the
+     * CDN has used before. Anything that is not a playlist returns null: the dead signing style
+     * answers `410` with a one-byte body, and a body without the `#EXTM3U` header is never
+     * resolved into a URL.
+     */
+    fun playlistUri(body: String, baseUrl: String): String? {
+        if (!body.trimStart().startsWith("#EXTM3U")) return null
+        val uri = body.lineSequence().map { it.trim() }
+            .firstOrNull { it.isNotEmpty() && !it.startsWith("#") } ?: return null
+        if (uri.startsWith("http://") || uri.startsWith("https://")) return uri
+        // A query-only reference keeps the base's path (RFC 3986 §5.2.2). Spelled out because
+        // `java.net.URI.resolve` drops the last path segment for this one shape ("…/x/master.m3u8"
+        // + "?q" → "…/x/?q"), which would hand the probe a directory URL.
+        if (uri.startsWith("?")) return baseUrl.substringBefore('#').substringBefore('?') + uri
+        return try {
+            java.net.URI(baseUrl).resolve(uri).toString()
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Parse function: `flashvars` → the ordered HLS descriptors the player is handed, one per
+     * ladder rung (low → high), each carrying the [streamHeaders] the media CDN checks.
+     *
+     * Wraps [hlsStreams], so the labels stay exactly what [linkName]/[qualityOf] already emit —
+     * this adds the header set and the [StreamLink] shape, nothing else. The `/video/get_media`
+     * mp4 fallback keeps its own path ([getMediaUrl]/[getMediaStreams]): it is a different hop
+     * with a different session requirement (cookies, not a Referer), so folding it in here would
+     * lose that distinction.
+     *
+     * Evidence: `docs/archive/providers/PornHub/FINDINGS-1701.md`.
+     */
+    fun streamLinks(flashvarsJson: String, pageUrl: String): List<StreamLink> {
+        val headers = streamHeaders(pageUrl)
+        return hlsStreams(flashvarsJson).map { stream ->
+            StreamLink(
+                url = stream.url,
+                name = linkName(LINK_NAME, stream.height),
+                quality = qualityOf(stream.height),
+                headers = headers,
+            )
+        }
+    }
 
     /** Site clock ("9:25", "1:02:03") → minutes. */
     fun clockMinutes(text: String?): Int? {
