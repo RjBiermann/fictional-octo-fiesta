@@ -23,7 +23,11 @@ class PornHubChainProbeTest {
     private fun fixture(name: String): String =
         javaClass.getResourceAsStream("/$name")!!.reader().readText()
 
-    private val pageUrl = "$BASE/view_video.php?viewkey=6ae88b7023d64"
+    // A synthetic viewkey, not a real video id: only `Referer`/`Origin` derive from this URL,
+    // and every assertion compares against `Parse.streamHeaders(pageUrl)`, so the literal value
+    // is irrelevant to the probe — but a realistic one trips secret scanners (gitleaks
+    // `generic-api-key`) on new code.
+    private val pageUrl = "$BASE/view_video.php?viewkey=test-viewkey"
 
     private val masterUrl =
         "https://ev-h.phncdn.com/hls/c6541/videos/202611/02/67693085/720P_4000K_67693085.mp4/" +
