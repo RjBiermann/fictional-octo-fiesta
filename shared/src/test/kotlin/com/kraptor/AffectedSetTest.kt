@@ -35,6 +35,7 @@ class AffectedSetTest {
         "gradle-infra",             // gradle/, gradlelibs/, vendor/ → ALL
         "repo-json",                // plugin registry input → ALL
         "build-workflow",           // .github/workflows/build.yml → ALL
+        "version-bump-workflow",    // .github/workflows/version-bump.yml → ALL (#1703)
         "markdown-and-provider",    // markdown + provider mixed → subset (md ignored)
         "unknown-top-level",        // unattributable directory → ALL (fail closed)
         "shared-and-provider",      // full dominates subset → ALL

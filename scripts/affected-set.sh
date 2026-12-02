@@ -26,7 +26,8 @@ set -uo pipefail
 # ── 1. Pure classification ────────────────────────────────────────────────────────
 # Reverses into every provider (ADR-0002 shared-splice coupling) or is a build input
 # for all of them: the Gradle root, wrapper and catalogs, the vendored plugin/jars,
-# the registry, and the build workflow itself.
+# the registry, and the workflows whose content the wiring tests pin — a rewrite there
+# must be exercised by the build gate, not merged blind (#1703).
 FULL_TOP_LEVEL=(shared gradle gradlelibs vendor)
 FULL_ROOT_FILES=(
     build.gradle.kts   # also the bootstrapCloudstream task + plugin wiring
@@ -36,7 +37,7 @@ FULL_ROOT_FILES=(
     gradlew
     gradlew.bat
 )
-FULL_PATHS=(".github/workflows/build.yml")
+FULL_PATHS=(".github/workflows/build.yml" ".github/workflows/version-bump.yml")
 
 # Version bumps (issue #921) pass --ignore-shared-tests: test sources and fixtures
 # cannot reach a .cs3, so a test-only PR must not move every provider's version. The
