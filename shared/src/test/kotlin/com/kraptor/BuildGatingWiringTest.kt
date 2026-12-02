@@ -127,58 +127,72 @@ class BuildGatingWiringTest {
         assertTrue("version-bump.yml must call the shared classifier", bumpText.contains("scripts/affected-set.sh"))
         // One contract, one implementation: a second inline classifier would drift.
         assertFalse("build.yml must not classify paths inline", buildText.contains("git diff --name-only"))
-        assertFalse("version-bump.yml must not classify paths inline", bumpText.contains("git diff --name-only"))
+        // Main-side bumping reads no pushed range from an event, so the lane names one
+        // itself — that diff is the classifier's input, never a verdict of its own.
+        assertTrue(
+            "version-bump.yml may only hand a revision range to the shared classifier",
+            bumpText.contains("git diff --name-only \"\$base\"..HEAD") &&
+                bumpText.contains("| bash scripts/affected-set.sh"),
+        )
     }
 
     @Test
-    fun `version bump classifies the PR head against its merge base`() {
-        assertTrue("opened + synchronize are the bump triggers", Regex("""types: \[opened, synchronize]""").containsMatchIn(bumpText))
-        val classify = bumpSteps.named("Classify affected providers")
-        assertTrue("the bump reuses the shared classifier", classify.has("bash scripts/affected-set.sh"))
-        assertTrue("three-dot diff: only the PR's own changes may bump providers", classify.has("..."))
+    fun `version bump classifies the last bump commit's range against main`() {
+        assertTrue("cron drives the lane", bumpText.contains("cron: \"*/15 * * * *\""))
+        assertTrue("dispatch is the manual lever when a publish cannot wait", bumpText.contains("workflow_dispatch:"))
+        val bump = bumpSteps.named("Bump and push to main")
+        assertTrue("the bump reuses the shared classifier", bump.has("bash scripts/affected-set.sh"))
+        assertTrue(
+            "two-dot range: <last bump>..HEAD is exactly what has to be bumped",
+            bump.has("\"\$base\"..HEAD") && !bumpText.contains("..."),
+        )
         assertTrue(
             "a test-only shared change must not bump all 26 providers",
-            classify.has("classify_args=(--ignore-shared-tests \"\${classify_args[@]}\")"),
+            bump.has("--ignore-shared-tests"),
         )
-        assertTrue("an unclassifiable PR writes nothing", classify.has("if ! classified="))
+        assertTrue("an unclassifiable range writes nothing", bump.has("if ! affected="))
     }
 
     @Test
-    fun `version bump loop guard holds for an App-authenticated push`() {
-        val guard = bumpSteps.named("Loop guard")
-        assertTrue("the bump commit carries a marker", guard.has("[skip version-bump]"))
+    fun `version bump measures from the marker commit, bound to the Actions bot`() {
+        // The measurement IS the state: the baseline is the last commit this lane wrote,
+        // found by its subject marker and bound to the bot author.
+        val base = bumpSteps.named("Find the bump baseline")
+        assertTrue("the baseline is the last commit this lane wrote", base.has("--grep='[skip version-bump]'"))
         assertTrue(
             "the marker alone is prose anyone can write — bind it to the Actions bot author",
-            guard.has("41898282+github-actions[bot]@users.noreply.github.com"),
+            base.has("41898282+github-actions[bot]@users.noreply.github.com"),
         )
+        assertTrue(
+            "subject only: a squashed PR body quotes its own bump commit",
+            base.has("\$3 ~ /\\[skip version-bump\\]/ {print"),
+        )
+        assertTrue(
+            "before the first bump the baseline is the root commit",
+            base.has("git rev-list --max-parents=0 HEAD"),
+        )
+        val bump = bumpSteps.named("Bump and push to main")
+        assertTrue("the bump commit carries the marker", bump.has("[skip version-bump]"))
         assertTrue(
             "a bump commit must carry provider build files only",
-            guard.has("^[^/]+/build\\.gradle\\.kts$"),
+            bump.has("^[^/]+/build\\.gradle\\.kts$"),
         )
-        // The write step repeats the file-set check: the guard only inspects HEAD.
-        val commit = bumpSteps.named("Commit and push the bump")
-        assertTrue(
-            "the commit step must refuse unexpected staged paths",
-            commit.has("^[^/]+/build\\.gradle\\.kts$"),
-        )
-        assertTrue("the commit step pushes to the PR branch", commit.has("HEAD:refs/heads/"))
     }
 
     @Test
     fun `version bump pipes the affected set into the bumper and stays a writer only`() {
         // The bump step is where #1334's two regressions lived (26 spurious bumps and a
-        // version collision): pin that the affected set actually reaches the bumper with
-        // both fixes, not just that some token exists somewhere in the file.
-        val bump = bumpSteps.named("Bump affected providers")
+        // version collision): pin that the affected set actually reaches the bumper,
+        // not just that some token exists somewhere in the file.
+        val bump = bumpSteps.named("Bump and push to main")
         assertTrue(
-            "the affected set must be piped into the bumper",
-            bump.has("printf '%s\\n' \"\$AFFECTED\"") &&
-                bump.has("| bash scripts/bump-provider-versions.sh"),
+            "the affected set must be piped into the bumper with its note",
+            bump.has("printf '%s\\n' \"\$affected\"") &&
+                bump.has("| bash scripts/bump-provider-versions.sh --note \"\$NOTE\""),
         )
-        assertTrue("the bump note must be passed through", bump.has("--note \"\$note\""))
         assertTrue(
-            "the bump must use the target branch's version as its floor (#1334)",
-            bump.has("--base-revision \"\$BASE_SHA\""),
+            "the note must name the baseline it was computed from, or a provider freezes",
+            bump.has("NOTE=\"#921: version bump (main \$(git rev-parse --short \"\$BASE_SHA\"))\""),
         )
         for (forbidden in listOf("gh pr merge", "gh pr review", "gh pr edit", "gh issue", "gh api", "--add-label")) {
             assertFalse(
@@ -194,14 +208,30 @@ class BuildGatingWiringTest {
     }
 
     @Test
-    fun `fork and dependabot PRs are out of scope`() {
+    fun `the bump lane is cron and dispatch only, pushing as the machinery App`() {
+        // Any PR trigger would put the increment back into a PR branch — the race ADR-0022
+        // retired. Fork and dependabot scoping went with it: the lane never sees a PR.
+        assertFalse("no PR trigger", bumpText.contains("pull_request:"))
+        assertFalse("there is no PR branch to scope any more", bumpText.contains("pull_request.head.repo.full_name"))
+        assertFalse("the lane takes no trigger label — it is timer-driven", bumpText.contains("ai-fix"))
+        val mint = bumpSteps.named("Mint machinery App token")
         assertTrue(
-            "same-repo PRs only — there is no branch here to push a fork's bump to",
-            bumpText.contains("pull_request.head.repo.full_name == github.repository"),
+            "the App token mint must stay guarded on the registration, like every other lane",
+            mint.has("vars.MACHINERY_APP_CLIENT_ID") &&
+                mint.has("secrets.MACHINERY_APP_KEY") &&
+                mint.has("permission-contents: write"),
+        )
+        val bump = bumpSteps.named("Bump and push to main")
+        assertTrue("the bump pushes to main", bump.has("HEAD:refs/heads/main"))
+        // A GITHUB_TOKEN push starts no workflow run; only the App push re-triggers Build,
+        // which is the only thing that publishes plugins.json.
+        assertTrue(
+            "the push rides the minted App token",
+            bump.has("PUSH_TOKEN: \${{ steps.app.outputs.token || github.token }}"),
         )
         assertTrue(
-            "dependabot runs read-only and cannot mint the App token, so it is skipped",
-            bumpText.contains("dependabot[bot]"),
+            "a branch-gate rejection is not a race — fail after one, do not burn the loop",
+            bump.has("GH006|GH013"),
         )
     }
 
