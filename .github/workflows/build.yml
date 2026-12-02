@@ -34,6 +34,7 @@ on:
       - 'repo.json'                 # registry manifest copied to the builds branch
       - 'scripts/affected-set.sh'   # the classifier this workflow runs
       - '.github/workflows/build.yml'
+      - '.github/workflows/version-bump.yml'  # pinned by BuildGatingWiringTest (#1703)
   # #920's approved classifier contract: a manual dispatch is a forced full
   # build (no changed-file list exists to classify). It is also the recovery
   # lever now that a normal push no longer rebuilds the whole fleet.

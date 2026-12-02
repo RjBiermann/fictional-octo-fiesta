@@ -113,12 +113,21 @@ class BuildGatingWiringTest {
     }
 
     @Test
-    fun `a classifier change still produces a build run`() {
+    fun `a gated input change still produces a build run`() {
         assertTrue(
             "build.yml's push allow-list must include scripts/affected-set.sh — otherwise a " +
                 "classifier edit ships ungated and the next push gates on unexercised code",
             buildText.contains("- 'scripts/affected-set.sh'"),
         )
+        // #1703: the wiring suite below asserts over these two workflows, so an edit to
+        // either must start a run — otherwise the only test that pins it never executes.
+        for (workflow in listOf("build.yml", "version-bump.yml")) {
+            assertTrue(
+                "build.yml's push allow-list must include .github/workflows/$workflow, or a " +
+                    "rewrite of it merges blind (#1703)",
+                buildText.contains("- '.github/workflows/$workflow'"),
+            )
+        }
     }
 
     @Test
