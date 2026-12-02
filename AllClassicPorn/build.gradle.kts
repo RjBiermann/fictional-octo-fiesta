@@ -1,4 +1,4 @@
-version = 33 // #1673: version bump (v33)
+version = 34 // #921: version bump (main 0d48989)
 
 cloudstream {
     authors     = listOf("imperialbob")
