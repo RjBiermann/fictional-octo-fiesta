@@ -1,5 +1,5 @@
 // ! This Extension Made By @ByAyzen for GizliKeyif
-version = 36 // #921: version bump (main 0d48989)
+version = 37 // #921: version bump (main 9c75c7c)
 
 cloudstream {
     authors     = listOf("ByAyzen")

@@ -1,4 +1,4 @@
-version = 42 // #921: version bump (main 0d48989)
+version = 43 // #921: version bump (main 9c75c7c)
 
 cloudstream {
     authors     = listOf("kraptor","coxju","SIX")

@@ -1,5 +1,5 @@
 // ! Bu araç @Kraptor123 tarafından | @Cs-GizliKeyif için yazılmıştır.
-version = 38 // #921: version bump (main 0d48989)
+version = 39 // #921: version bump (main 9c75c7c)
 
 cloudstream {
     authors     = listOf("byayzen")
