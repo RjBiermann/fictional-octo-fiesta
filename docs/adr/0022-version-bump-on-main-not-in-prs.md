@@ -19,8 +19,9 @@ to end on #1673.
   *subject* (never the body — a squashed PR body quotes its own bump commit,
   which matched a body-wide grep). A missed or transiently failed run is
   repaired by the next tick, and N merges between ticks cost one commit and
-  one build — **except a protection rejection**, which repeats identically on
-  every tick until the ruleset bypass exists (see Consequences).
+  one build — **except a protection rejection**, which is a permanent gate
+  rather than a race: the lane fails on the first `GH006`/`GH013` instead of
+  retrying it (see Consequences).
 - **Bootstrap**: no marker yet → baseline is the root commit, which
   classifies `ALL` and bumps the fleet exactly once.
 
@@ -49,11 +50,13 @@ Bumping inside the PR branch made the version a race between the PR and
   a PR. Linear history is a branch rule, so it is a single-parent commit —
   but **`main`'s required status checks reject a direct push** (`GH006: 7 of
   7 required status checks are expected`, run 46231393858): required checks
-  gate pushes, not only merges. The checks must therefore live in a
-  repository ruleset that lists the machinery App in `bypass_actors`
-  (`actor_type: Integration`); classic protection has no App bypass, only
-  `enforce_admins`. Until that ruleset exists this lane cannot publish, and
-  it stops on the first rejection instead of retrying a permanent one.
+  gate pushes, not only merges. Classic protection has no App bypass (only
+  `enforce_admins`), so the seven contexts live in the `main-protection`
+  repository ruleset with `non_fast_forward` and `required_linear_history`,
+  and its `bypass_actors` list the machinery App (`actor_type: Integration`,
+  `bypass_mode: always`) and the owner. Classic protection keeps its other
+  rules but no longer requires checks. A rejection still stops the lane on
+  the first attempt rather than retrying a permanent one.
 - `APPROVE_ALLOWLIST` needs no `Version bump` entry (there are no PR runs to
   approve) — the narrower fix in #1682 becomes moot.
 - **Enforcement, not just convention**: the `plugin-shape` gate (a required
