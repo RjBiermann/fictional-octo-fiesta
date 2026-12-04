@@ -1,10 +1,13 @@
 # FINDINGS — PornHub playback (`2004 ERROR_CODE_IO_BAD_HTTP_STATUS`, #1701)
 
-Story **S1 of 3** of the #1701 spec (`[spec] S1 — Evidence: segment-level gate matrix + playlist
-Parse seam`). This file is the evidence record S2's fix and S3's close-out build on: it replaces
-the guess about *where* playback dies with a recorded transcript, and it names the instrument gap
-that let the defect survive the last deep pass. **No behaviour changed in S1** — `loadLinks`
-emits exactly what it emitted before; the `Parse` seams added here are consumed by S2.
+Stories **S1–S3** of the #1701 spec. **S1** (`[spec] S1 — Evidence: segment-level gate matrix +
+playlist Parse seam`) replaced the guess about *where* playback dies with a recorded transcript and
+named the instrument gap that let the defect survive the last deep pass; **S2** (`[spec] S2 — Fix:
+headers on both legs + chain-level probe in loadLinks`) shipped the fix; **S3** (this close-out)
+re-ran the chain post-fix and records the live transcript below. **No behaviour changed in S1** —
+`loadLinks` emitted exactly what it emitted before; the `Parse` seams added there are what S2
+consumed. This file is the archived record; no provider-level `FINDINGS.md`/`VERIFICATION.md` run
+report exists.
 
 **Probe:** 2026-12-02, ~02:40–02:50 UTC, from the GitHub Actions runner.
 **Egress:** `3.42.157.107` (AWS, `us-east-1`; `api.ipify.org` answered that address immediately
@@ -257,6 +260,27 @@ _mp4 rows use `Range: bytes=0-1048575` (1 MiB) so the read stays bounded; a heal
    watch page's session cookies — a cookie-less GET answers `[]`, as the provider's comment already
    records.
 
+## Root cause (stated once)
+
+Two independent defects met at the same player-facing link:
+
+1. **The probe was at the wrong end of the chain.** `PornHub.isPlayable` fetched the **master**
+   playlist only. The master is the hop the media CDN leaves ungated (every row of §Gate matrix:
+   `200` with or without headers), so a master-only `2xx` said `true` for a link whose first
+   segment answered `410`. The player then fetched the segment and surfaced
+   `2004 ERROR_CODE_IO_BAD_HTTP_STATUS`. The provider verified the top of the chain and handed the
+   player the bottom of it.
+2. **The emitted links carried no media headers.** `loadLinks` set no `Referer` and left the
+   client's User-Agent alone. The media CDN (`ev*.phncdn.com`, `ev.phncdn.com`) requires **both**
+   a `Referer` (the watch page — browser UA without it answers `404`) and a **non-`okhttp` /
+   non-`Lavf`** UA (`410` otherwise; §Header / UA isolation). `Referer` alone is not enough, so a
+   header map that fixed only the referer would not have restored playback.
+
+The `/video/get_media` fallback was not the defect: it answers `200 application/json` but needs the
+watch page's session cookies, and its resolved **mp4 leg obeys the same gate** as the segment
+(§Gate matrix). The dead signing style (style B) is a separate, header-unfixable shape that must
+keep falling through to that fallback.
+
 ## Header / UA isolation (same egress, same token window)
 
 The four-row matrix above cannot say *which* header carries the gate, so the segment and the mp4
@@ -358,17 +382,178 @@ records it here.
 `loadLinks`, `isPlayable` — S2 keeps using all of them. No `shared/` change (`phncdn` appears in no
 other provider), no root `build.gradle.kts` change, no `version =` line (ADR-0022).
 
-## What S2 inherits from this file
+## Why structural hardening, not another selector swap
 
-- One `Parse.streamHeaders(data)` map, set as `this.headers` **and** `this.referer = data` on both
-  the `M3U8` and the `VIDEO` callbacks — the `Referer` alone is provably insufficient (row 2 of
-  §What the matrix says).
-- A chain probe: master → `Parse.playlistUri` → child variant → first segment, with the same header
-  set and `Range: bytes=0-1023` on the segment (bounded-bytes precedent:
-  `shared/src/main/kotlin/com/kraptor/HostAdapters.kt:411`). A leg that fails any hop is not
-  emitted; an all-legs failure falls through to the unchanged `/video/get_media` path.
-- Do not touch the style-A/style-B fallback: the lottery is live (both styles observed in one
-  session) and style B is unfixable by headers.
+`AGENTS.md`'s recurrence rule: three or more closed drift/broken-provider issues oblige a
+structural fix on the next `ai-fix`, never another point-in-time selector swap. PornHub has **four**
+closed breakages — **#1468** (blank thumbnails), **#1490** (search pagination), **#1524** (search
+pagination re-probe), **#1574** (search normalisation). Two of the four — **#1490** and **#1524** —
+resolved to **no provider-side defect**; the other two were each fixed provider-side (**#1468** by
+`Parse.posterHeaders` in #1472, **#1574** by `Parse.normaliseQuery` plus the echo retry) and neither
+fix regressed. On that evidence the drift count does not meet the **Chronic** threshold;
+`audits/findings.json` records `"chronic": false` for PornHub, and removal stays a maintainer
+decision (`ai-remove`). (#1701 is the fifth report and is still open, so it does not add to the
+closed count yet.)
+
+The *fix shape* is settled regardless: the defect class is "we asserted one hop and emitted
+another", so the fix is a **chain-level assertion** plus **headers on both legs**, not one more
+probe of the master. That is what S2 shipped.
+
+## What S2 changed (the shipped fix)
+
+All in `PornHub/src/main/kotlin/com/rjbiermann/PornHub.kt`, with the pure seams in `Parse`:
+
+- **One header map on both legs.** `Parse.streamHeaders(data)` returns `Referer` (the watch page),
+  `Origin` (that page's origin) and the browser `User-Agent`. `loadLinks` sets it as
+  `this.headers` **and** `this.referer = data` on both the `M3U8` and the `VIDEO`/mp4 callbacks, so
+  older clients that read only `referer` and current clients that merge `headers` agree.
+- **`Parse.streamLinks(flashvarsJson, pageUrl)`** wraps the existing `hlsStreams` ladder and
+  attaches that header map to every `StreamLink`; labels/qualities are unchanged.
+- **`Parse.chainPlayable`** replaces the master-only gate: master → `Parse.playlistUri` → child
+  variant → first segment, every hop with the same header map and `Range: bytes=0-1023` on the
+  segment (bounded-bytes precedent: `shared/src/main/kotlin/com/kraptor/HostAdapters.kt:411`). A
+  leg failing any hop is not emitted; an all-legs failure falls through to the **unchanged**
+  `/video/get_media` path.
+- **The signing-style lottery is untouched.** Both styles were observed in one session again on
+  2026-12-04 (§S3 transcript); style B stays header-unfixable and keeps using the fallback.
+- **Unit coverage** (no HTTP mocking, ADR-0005): `PornHubChainProbeTest` pins the live
+  master/child/segment pass, the `410` segment drop, the dead style-B master, and the header/Range
+  shape; `PornHubStreamLinksParseTest` pins `streamHeaders`, `playlistUri` and `streamLinks`.
+
+## S3 — live verification (post-fix, 2026-12-04)
+
+**Probe:** 2026-12-04, ~04:43–04:44 UTC (chain matrix), ~04:45–04:46 UTC (`verify.sh`), from the
+GitHub Actions runner.
+**Egress:** `52.141.65.144` — `ipinfo.io` answered `"country": "US"`, `"region": "Texas"`, city
+San Antonio, `org: AS8075 Microsoft Corporation` immediately before the run. **Every claim in this
+section is from that one address.** The signed tokens are IP-bound (`ip=`/`ipa=1`, ~2 h
+`validfrom`/`validto`), so this transcript is not replayable from another egress; re-probe from
+your own before contradicting it.
+**Videos:** `6ae88b7023d64` and `6ac284a7966b7` — the same two S1 used.
+**Client:** `python-requests` (urllib3) with the provider's own header set:
+`Referer` = `https://www.pornhub.com/view_video.php?viewkey=<id>`, `Origin` =
+`https://www.pornhub.com`, `User-Agent` = `Parse.USER_AGENT` (the desktop Chrome constant). The
+segment rows carry `Range: bytes=0-1023` exactly as `Parse.chainPlayable` sends it; the mp4 rows
+carry `Range: bytes=0-1048575` so the read stays bounded. The `/video/get_media` hop uses the same
+watch-page session cookies the provider passes (`response.cookies`) plus the `Referer`, not a
+hand-built credential.
+
+These rows are the provider's **own** path: the HLS rows are exactly what `chainPlayable` GETs, and
+the mp4 rows are exactly what the unchanged fallback emits with `Parse.streamHeaders`.
+
+### Chain matrix — post-fix
+
+| video | style | capture | hop | code | content-type | bytes |
+|---|---|---|---|---|---|---|
+| `6ae88b7023d64` | A (`ev-h`) | page fetch #2 | master | **200** | `application/vnd.apple.mpegurl` | 235 |
+| | | | child variant | **200** | `application/vnd.apple.mpegurl` | 8023 (64 segments) |
+| | | | first `.ts` (Range 1 KiB) | **206** | **`video/MP2T`** | 1024 (`bytes 0-1023/2689528`) |
+| | | | `/video/get_media` | 200 | `application/json; charset=utf-8` | 1448 |
+| | | | 720p mp4 (Range 1 MiB) | **206** | **`video/mp4`** | 1048576 (`bytes 0-1048575/194559033`) |
+| `6ae88b7023d64` | B (`hv-h`) | page fetch #1 | master | **410** | `text/plain` | 1 |
+| | | | child / segment | — | — | not followed (dead master) |
+| | | | `/video/get_media` | 200 | `application/json; charset=utf-8` | 1446 |
+| | | | 720p mp4 (Range 1 MiB) | **206** | **`video/mp4`** | 1048576 (`bytes 0-1048575/194559033`) |
+| `6ac284a7966b7` | A (`ev-h`) | page fetch #1 | master | **200** | `application/vnd.apple.mpegurl` | 237 |
+| | | | child variant | **200** | `application/vnd.apple.mpegurl` | 17533 (140 segments) |
+| | | | first `.ts` (Range 1 KiB) | **206** | **`video/MP2T`** | 1024 (`bytes 0-1023/571896`) |
+| | | | `/video/get_media` | 200 | `application/json; charset=utf-8` | 1446 |
+| | | | 720p mp4 (Range 1 MiB) | **206** | **`video/mp4`** | 1048576 (`bytes 0-1048575/166163915`) |
+| `6ac284a7966b7` | B (`hv-h`) | page fetch #1 | master | **410** | `text/plain` | 1 |
+| | | | child / segment | — | — | not followed (dead master) |
+| | | | `/video/get_media` | 200 | `application/json; charset=utf-8` | 1440 |
+| | | | 720p mp4 (Range 1 MiB) | **206** | **`video/mp4`** | 1048576 (`bytes 0-1048575/166163915`) |
+
+The four captured chains (signature queries elided with `…`):
+
+- `6ae88b7023d64`, style A — master `https://ev-h.phncdn.com/hls/c6541/videos/202611/02/67693085/720P_4000K_67693085.mp4/master.m3u8?validfrom=1796355829…`,
+  child `…/index-v1-a1.m3u8?validfrom=1796355829…`, first segment
+  `…/seg-1-v1-a1.ts?validfrom=1796355829…`.
+- `6ae88b7023d64`, style B — master `https://hv-h.phncdn.com/hls/c6541/videos/202611/02/67693085/720P_4000K_67693085.mp4/master.m3u8?h=YpwERxss6lPac3XempDo6XT0Hlc%3D&e=1796363035&f=1`.
+- `6ac284a7966b7`, style A — master `https://ev-h.phncdn.com/hls/c6541/videos/202610/04/64657815/720P_4000K_64657815.mp4/master.m3u8?validfrom=1796355839…`,
+  child `…/index-v1-a1.m3u8?validfrom=1796355839…`, first segment
+  `…/seg-1-v1-a1.ts?validfrom=1796355839…`.
+- `6ac284a7966b7`, style B — master `https://hv-h.phncdn.com/hls/c6541/videos/202610/04/64657815/720P_4000K_64657815.mp4/master.m3u8?h=MMYXgDz0i6o45pjrlaXPGMpsklo%3D&e=1796363045&f=1`.
+
+The style-B hosts carry the short `h=`/`e=`/`f=` signing shape; style A carries
+`validfrom`/`validto`/`ipa`/`hash`. The probe used the 720p rung for both videos, the same rung S1
+used; the visible provider ladder is 240/480/720/1080 on every capture.
+
+Reading the post-fix matrix against S1:
+
+- **The segment is now `206 video/MP2T`, not `410`.** The only difference from S1's failing rows is
+  the provider's header set (the watch-page `Referer` + browser UA) and the probe's bounded
+  `Range`; the URL, token and egress are the same class. This is the hop the old master-only gate
+  never touched.
+- **The mp4 leg is `206 video/mp4` through the same map.** Both legs now carry the headers; the
+  fallback was not removed or reordered.
+- **Style B still fails over, unchanged.** The master answers `410 text/plain` with a 1-byte body
+  to the provider's own header set, so `chainPlayable` returns no HLS leg and `loadLinks` takes the
+  untouched `/video/get_media` path. That path answers `200 application/json` and its 720p mp4 leg
+  is `206 video/mp4`; headers cannot revive style B, and the fix does not try to.
+- **The lottery is still live.** Each style was captured for each video within the same run; style
+  A arrived on fetch #1–#2 and style B on #1–#2. A fix that assumed one style would have regressed
+  the other.
+
+### `verify.sh` transcript
+
+The repo's live instrument was run against `www.pornhub.com` with the S4 command shape (4 search
+pages, 8 home URLs, 6 video URLs, `--provider-src PornHub`,
+`--load-response recommendations,tags,plot,duration,year,actors`, the highest **style-A** HLS leg
+per video as `--stream-url`):
+
+```
+── check 1: search pages (4)          → all 200; global matches 37 / 50 / 38 / 50
+FAIL duplicate search cards            ← url_path strips ?viewkey= (documented plateau, FINDINGS §Verification (S4))
+── check 1a: homepage pages (8)       → all 200; global matches 45 / 57 on every pair
+FAIL duplicate home cards              ← same plateau
+── check 1b: quick search (0)         → NOTE: no distinct endpoint (§Quick search), hasQuickSearch=false
+── check 2: video pages (6)           → all 200, div#player 3 matches each
+   streams 6/6 → 206 application/vnd.apple.mpegurl
+   field 'tags': present on all 6 sampled pages
+   FAIL: actors present on 4/6         ← site content: two uploaders credit no models
+── check 3: cross-video identity      FAIL — all six collapse to /view_video.php (same plateau)
+── check 5: search ↔ load agreement   FAIL — whole search page compared to each load page (same plateau)
+── check 6: LoadResponse completeness
+   recommendations 1, tags 2, plot 3, duration 1, year 2, actors 3 assignment(s) in PornHub
+RESULT: FAIL
+```
+
+Every `FAIL` is the one documented `url_path`-strips-`?viewkey=` instrument plateau, not selector
+drift or a regression from S2; the substituted viewkey-keyed transcripts in FINDINGS §Verification
+(S4)/§Verification note (S3 of #1490) are the same mechanics keyed correctly. The `actors 4/6`
+note is page content (the S2 run measured 4/5 for the same reason). **The surface this story
+touches passes:** all six video pages fetch, all six HLS masters answer `206
+application/vnd.apple.mpegurl`, and check 6 finds every requested `LoadResponse` field populated.
+
+`verify.sh` still asserts only the **top** of the chain (check 3 reads the master URL), which is
+the instrument gap S1 named: a future 51/51-style pass remains compatible with a dead segment. The
+durable instrument for this defect is the provider-side `Parse.chainPlayable` (S2), whose segment
+hop is the row S1's matrix proved and this section re-ran post-fix. Adding a segment assertion to
+`verify.sh` itself is a separate instrument change, not part of #1701.
+
+### Build gates (this run's tree)
+
+- `./gradlew PornHub:test` — **BUILD SUCCESSFUL**.
+- `./gradlew PornHub:make` — **BUILD SUCCESSFUL**, `PornHub.cs3` produced.
+
+### Casting exclusion
+
+Casting is out of scope and unchanged. The signed token carries `ip=<requester>&ipa=1`, so a URL
+minted on the phone is bound to the phone's address and cannot serve a TV receiver on another
+address. `Referer`/`Origin`/`User-Agent` cannot change an IP binding; `isCasting` behaviour is
+untouched and no cast-specific path was added. A future fix would have to re-mint the token for
+the receiver (or proxy the media), which is a different story.
+
+### The reporter's environment was never supplied
+
+#1701 is the report `video fails to play / i get error code io bad http status 2004`; its thread
+carries no Q1–Q4 answers — **no logcat line, no failure timing, no player, no network/egress
+detail**. So this close-out does **not** claim a confirmed reproduction of the reporter's exact
+device path. It claims what the evidence supports: the master-only probe + headerless links are a
+live, measured defect that produces exactly that error class, the fix closes it at the segment
+level, and the post-fix chain answers `206 video/MP2T` / `206 video/mp4` from the provider's own
+header set. In-app playback remains a maintainer check at merge time.
 
 ## Risks / watch-items carried forward
 
