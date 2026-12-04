@@ -387,8 +387,10 @@ other provider), no root `build.gradle.kts` change, no `version =` line (ADR-002
 `AGENTS.md`'s recurrence rule: three or more closed drift/broken-provider issues oblige a
 structural fix on the next `ai-fix`, never another point-in-time selector swap. PornHub has **four**
 closed breakages — **#1468** (blank thumbnails), **#1490** (search pagination), **#1524** (search
-pagination re-probe), **#1574** (search normalisation). Three of the four resolved to **no
-provider-side defect**, so the drift count does not meet the **Chronic** threshold on evidence;
+pagination re-probe), **#1574** (search normalisation). Two of the four — **#1490** and **#1524** —
+resolved to **no provider-side defect**; the other two were each fixed provider-side (**#1468** by
+`Parse.posterHeaders` in #1472, **#1574** by `Parse.normaliseQuery` plus the echo retry) and neither
+fix regressed. On that evidence the drift count does not meet the **Chronic** threshold;
 `audits/findings.json` records `"chronic": false` for PornHub, and removal stays a maintainer
 decision (`ai-remove`). (#1701 is the fifth report and is still open, so it does not add to the
 closed count yet.)
@@ -502,7 +504,7 @@ per video as `--stream-url`):
 
 ```
 ── check 1: search pages (4)          → all 200; global matches 37 / 50 / 38 / 50
-FAIL duplicate search cards            ← url_path strips ?viewkey= (documented plateau, FINDINGS §Risks)
+FAIL duplicate search cards            ← url_path strips ?viewkey= (documented plateau, FINDINGS §Verification (S4))
 ── check 1a: homepage pages (8)       → all 200; global matches 45 / 57 on every pair
 FAIL duplicate home cards              ← same plateau
 ── check 1b: quick search (0)         → NOTE: no distinct endpoint (§Quick search), hasQuickSearch=false
