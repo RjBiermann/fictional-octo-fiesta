@@ -357,6 +357,12 @@ object Parse {
         val headers: Map<String, String>,
     )
 
+    /**
+     * One chain-probe answer: the HTTP status and body of a single hop. Pure data, so
+     * [chainPlayable] is unit-testable with an in-memory fetch (ADR-0005, no HTTP mocking).
+     */
+    data class ChainHop(val code: Int, val body: String)
+
     /** Parse function: watch-page HTML → the `var flashvars_<id>` config blob, or null. */
     fun flashvars(html: String): String? = FLASHVARS.find(html)?.groupValues?.get(1)
 
@@ -500,10 +506,11 @@ object Parse {
         if (height > 0) "$source ${height}p" else source
 
     /**
-     * HLS legs the player can actually open — [isLive] decides per leg, so the caller can probe
-     * the master playlist first. An empty result means the page was served the dead signing shape
-     * (style B answers 410 — FINDINGS §Stream sources), so `loadLinks` must take the
-     * `/video/get_media` fallback instead of handing the player URLs that cannot resolve.
+     * HLS legs a caller-supplied predicate accepts — the per-leg predicate seam S1 added, kept
+     * for the signing-shape unit tests. [chainPlayable] is the whole-chain gate `loadLinks` uses;
+     * an empty result there means the page was served the dead signing shape (style B answers 410
+     * — FINDINGS §Stream sources), so the caller must take the `/video/get_media` fallback instead
+     * of handing the player URLs that cannot resolve.
      */
     inline fun playableHls(streams: List<Stream>, isLive: (Stream) -> Boolean): List<Stream> =
         streams.filter(isLive)
@@ -574,6 +581,35 @@ object Parse {
                 headers = headers,
             )
         }
+    }
+
+    /**
+     * Parse seam: keep only the [StreamLink]s whose **whole** HLS chain answers — master playlist →
+     * child variant → first segment.
+     *
+     * The master is the one hop the CDN leaves ungated (FINDINGS-1701 §What the matrix says), so a
+     * master-only probe admits links whose segment answers `404`/`410` and the player then fails
+     * with `2004 ERROR_CODE_IO_BAD_HTTP_STATUS`. [fetch] is the only HTTP-facing part; the provider
+     * passes `app.get`, tests pass a table. Every hop reuses the link's [StreamLink.headers], and
+     * the segment adds `Range: bytes=0-1023` so the probe reads at most 1 KiB (the bounded-bytes
+     * pattern at `shared/src/main/kotlin/com/kraptor/HostAdapters.kt:411`).
+     *
+     * A non-2xx hop, or a body that is not a resolvable playlist ([playlistUri]), drops the leg —
+     * an emitted-but-unopenable link is worse than none. An empty result means the caller must take
+     * the `/video/get_media` fallback, which this function deliberately does not touch.
+     */
+    suspend inline fun chainPlayable(
+        links: List<StreamLink>,
+        fetch: suspend (url: String, headers: Map<String, String>) -> ChainHop,
+    ): List<StreamLink> = links.filter { link ->
+        val master = fetch(link.url, link.headers)
+        if (master.code !in 200..299) return@filter false
+        val childUrl = playlistUri(master.body, link.url) ?: return@filter false
+        val child = fetch(childUrl, link.headers)
+        if (child.code !in 200..299) return@filter false
+        val segmentUrl = playlistUri(child.body, childUrl) ?: return@filter false
+        val segment = fetch(segmentUrl, link.headers + ("Range" to "bytes=0-1023"))
+        segment.code == 200 || segment.code == 206
     }
 
     /** Site clock ("9:25", "1:02:03") → minutes. */
@@ -733,25 +769,41 @@ class PornHub : MainAPI() {
         // Resolved fresh on every call: validfrom/validto expire after ~2 h (FINDINGS §Stream sources).
         val response = app.get(data)
         val flashvars = Parse.flashvars(response.text) ?: return false
-        val referer = "$mainUrl/"
+        // The watch page (`data`) is the Referer the media CDN accepts; carry it in the legacy
+        // `referer` field and in the header map so older and current clients agree (FINDINGS-1701
+        // §Header / UA isolation — `Referer` is required and a non-okhttp/Lavf UA is required too).
+        val referer = data
+        val headers = Parse.streamHeaders(data)
 
-        // The CDN assigns one of two signing shapes per page fetch: style A answers 200, style B
-        // answers 410 (FINDINGS §Stream sources — CDN host lottery). Only a leg that answers
-        // reaches the player, and a dead shape falls through to /video/get_media below — an
-        // emitted-but-unresolvable HLS URL is worse than no HLS link at all.
-        val playable = Parse.playableHls(Parse.hlsStreams(flashvars)) { leg ->
-            isPlayable(leg.url, referer)
+        // Whole-chain gate (FINDINGS-1701 §What the matrix says #1): the master is ungated, so a
+        // master-only 2xx says nothing about the segment the player actually fetches. Probe
+        // master → child variant → first segment (`Range: bytes=0-1023`, the bounded-bytes
+        // pattern at HostAdapters.kt:411) with the one header map above. A leg failing any hop is
+        // not emitted; all legs failing falls through to the untouched /video/get_media path below.
+        //
+        // Cost bound: at most four HLS ladder legs per play, each costing one master GET, one
+        // child GET and one 1 KiB segment GET. That is two small playlist reads plus a bounded
+        // segment per leg, on top of the existing /video/get_media call the fallback already
+        // makes. Raising the leg count is a deliberate decision, not an accident.
+        val playable = Parse.chainPlayable(Parse.streamLinks(flashvars, data)) { url, requestHeaders ->
+            try {
+                val hop = app.get(url, headers = requestHeaders)
+                Parse.ChainHop(hop.code, hop.text)
+            } catch (e: Exception) {
+                Parse.ChainHop(0, "")
+            }
         }
         if (playable.isNotEmpty()) {
             playable.forEach { stream ->
                 callback(newExtractorLink(
                     source = name,
-                    name = Parse.linkName(name, stream.height),
+                    name = stream.name,
                     url = stream.url,
                     type = ExtractorLinkType.M3U8,
                 ) {
                     this.referer = referer
-                    this.quality = Parse.qualityOf(stream.height)
+                    this.headers = stream.headers
+                    this.quality = stream.quality
                 })
             }
             return true
@@ -776,17 +828,11 @@ class PornHub : MainAPI() {
                 type = ExtractorLinkType.VIDEO,
             ) {
                 this.referer = referer
+                this.headers = headers
                 this.quality = Parse.qualityOf(stream.height)
             })
         }
         return mp4.isNotEmpty()
-    }
-
-    /** A master playlist answers 2xx when its signing shape is alive; a playlist GET is a few KB. */
-    private suspend fun isPlayable(url: String, referer: String): Boolean = try {
-        app.get(url, referer = referer).code in 200..299
-    } catch (e: Exception) {
-        false
     }
 }
 
