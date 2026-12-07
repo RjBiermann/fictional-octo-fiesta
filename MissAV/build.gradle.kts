@@ -1,5 +1,5 @@
 // ! Bu araç @ByAyzen tarafından | @Cs-GizliKeyif için yazılmıştır.
-version = 41 // #921: version bump (main 9c75c7c)
+version = 42 // #921: version bump (main a50cc1a)
 
 cloudstream {
     authors     = listOf("ByAyzen")

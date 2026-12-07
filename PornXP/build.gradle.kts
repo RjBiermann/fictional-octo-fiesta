@@ -1,4 +1,4 @@
-version = 29 // #921: version bump (main 9c75c7c)
+version = 30 // #921: version bump (main a50cc1a)
 
 cloudstream {
     authors     = listOf("rjbiermann")
