@@ -1,5 +1,5 @@
 // ! Bu araç @Kraptor123 tarafından | @Cs-GizliKeyif için yazılmıştır.
-version = 36 // #921: version bump (main a50cc1a)
+version = 37 // #921: version bump (main 71edb3e)
 
 cloudstream {
     authors     = listOf("kraptor")
