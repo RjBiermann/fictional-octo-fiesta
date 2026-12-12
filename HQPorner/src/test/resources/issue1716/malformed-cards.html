@@ -1,0 +1,42 @@
+<!doctype html>
+<html>
+<body>
+<!-- Hand-written fragment (issue #1716): the two real listing captures live in
+     desktop-listing.html / mobile-listing.html. This fragment pins only the
+     skip/dedup rules of ListingParse.cards(): missing img, non-/hdporn/ href,
+     missing src, and a duplicate href must not produce extra cards. -->
+<div class="row">
+  <div class="6u">
+    <section class="box feature">
+      <a href="/hdporn/100-valid_card.html" class="image featured non-overlay atfib a1b2c3">
+        <img id="cover_100" src="//cdn.example/imgs/100_main.jpg" alt="valid card" />
+      </a>
+    </section>
+  </div>
+  <div class="6u">
+    <section class="box feature">
+      <a href="/hdporn/101-no_image.html" class="image featured"></a>
+    </section>
+  </div>
+  <div class="6u">
+    <section class="box feature">
+      <a href="/category/not-a-video" class="image featured">
+        <img src="//cdn.example/imgs/nope_main.jpg" alt="not a video" />
+      </a>
+    </section>
+  </div>
+  <div class="6u">
+    <section class="box feature">
+      <a href="/hdporn/102-no_src.html" class="image featured">
+        <img alt="no source" />
+      </a>
+    </section>
+  </div>
+</div>
+<div class="img-container">
+  <a href="/hdporn/100-valid_card.html" class="atfib z9y8x7">
+    <img src="//cdn.example/imgs/100_dupe.jpg" alt="duplicate href" />
+  </a>
+</div>
+</body>
+</html>

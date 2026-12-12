@@ -7,12 +7,19 @@ import org.jsoup.nodes.Element
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
 import com.lagradost.cloudstream3.LoadResponse.Companion.addActors
+import com.lagradost.cloudstream3.network.CloudflareKiller
+import com.kraptor.cfChallenge
 import org.jsoup.nodes.Document
 
 class HQPorner : MainAPI() {
     override var mainUrl              = "https://hqporner.com"
-    // ponytail: hqporner 302s mobile UAs to m.hqporner.com, whose cards don't match our selectors — pin the desktop UA on every request
+    // ponytail: hqporner 302s mobile UAs to m.hqporner.com, whose cards don't match our selectors — pin the desktop UA on the detail/player requests (S3 owns those)
     private val desktopUa             = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:130.0) Gecko/20100101 Firefox/130.0"
+    // issue #1716: HQPorner's HTML origins answer a Cloudflare managed challenge to
+    // non-browser clients (FINDINGS-1716). Share the repo's challenge path; the killer
+    // constructor clears WebView cookies, so it stays one lazily-created instance.
+    private val cloudflareKiller by lazy { CloudflareKiller() }
+    private val cfInterceptor    by lazy { cfChallenge(cloudflareKiller) }
     override var name                 = "HQPorner"
     override val hasMainPage          = true
     override var lang                 = "en"
@@ -89,12 +96,33 @@ class HQPorner : MainAPI() {
     )
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        val document = app.get("${request.data}/$page", referer = "$mainUrl/", headers = mapOf("User-Agent" to desktopUa)).document
-        // ponytail: mobile UA serves no hover span.icon in cards; a.image is stable in both layouts
-        // ponytail: site randomizes the card class token per request (box feature / box features / …); anchor on the stable a.image-popup link inside the section
-        val home     = document.select("div.row section:has(a.image)").mapNotNull { it.toMainPageResult() }
+        // issue #1716: no desktop UA pin here — on a challenged response the replay sets
+        // the WebView's own UA and cf_clearance is bound to it, so a Firefox pin only buys
+        // a guaranteed 403 plus a solve round-trip. The Referer stays.
+        val document = app.get("${request.data}/$page", referer = "$mainUrl/", interceptor = cfInterceptor).document
+        val home     = listingCards(document).map { it.toSearchResponse() }
 
         return newHomePageResponse(HomePageList(request.name, home, true))
+    }
+
+    // issue #1716: the listing parse lives in the pure ListingParse seam; an empty body
+    // that is a challenge is a named state (one warning), not a silent empty feed.
+    private fun listingCards(document: Document): List<ListingParse.Card> {
+        val cards = ListingParse.cards(document)
+        if (cards.isEmpty() && ListingParse.isChallenge(document)) {
+            Log.e("kraptor_$name", "listing is a Cloudflare challenge — 0 cards (issue #1716)")
+        }
+        return cards
+    }
+
+    // keep the absolute "url + kraptor + poster" form so already-saved library entries
+    // still resolve (load() splits on "kraptor" and re-fetches the leading URL).
+    private fun ListingParse.Card.toSearchResponse(): SearchResponse {
+        val url = fixUrl(href)
+        return newMovieSearchResponse(title.replaceFirstChar { it.uppercase() }, "${url}kraptor$poster", TvType.NSFW) {
+            this.posterUrl = poster
+            this.posterHeaders = mapOf("Referer" to "$mainUrl/")
+        }
     }
 
     private fun Element.toMainPageResult(): SearchResponse? {
@@ -111,9 +139,11 @@ class HQPorner : MainAPI() {
     }
 
     override suspend fun search(query: String, page: Int): SearchResponseList {
-        val document = app.get("${mainUrl}/?q=${query}&p=$page", referer = "${mainUrl}/", headers = mapOf("User-Agent" to desktopUa)).document
+        // issue #1716: same challenge path as getMainPage, and no desktop UA pin for the
+        // same cf_clearance reason (see getMainPage).
+        val document = app.get("${mainUrl}/?q=${query}&p=$page", referer = "${mainUrl}/", interceptor = cfInterceptor).document
 
-        val aramaCevap = document.select("div.row section:has(a.image)").mapNotNull { it.toMainPageResult() }
+        val aramaCevap = listingCards(document).map { it.toSearchResponse() }
         return newSearchResponseList(aramaCevap, hasNext = true)
     }
 
@@ -197,6 +227,56 @@ class HQPorner : MainAPI() {
         const val PLAYER_IFRAME = "iframe[src*=mydaddy], iframe[src*=hqwo], iframe[src*=flyflv]"
     }
 }
+// Pure Parse (issue #1716 S2): home/search listing cards.
+// The stable shape under both layouts is an <img> inside an anchor whose href points at
+// a video page (/hdporn/...): desktop wraps it in `section.<random> > a.image...`, mobile
+// in `div.img-container > a.atfib.<random>` (#158 grammar, no section and no a.image).
+// The current desktop and mobile container selectors stay as fallbacks for a body where
+// the structural anchor is missing. Rows without a usable img, hrefs outside /hdporn/,
+// and duplicate hrefs are dropped. Fixtures: issue1716/{desktop,mobile}-listing.html.
+object ListingParse {
+    data class Card(val title: String, val href: String, val poster: String)
+
+    // the site serves protocol-relative poster URLs in both layouts
+    private fun posterUrl(src: String): String =
+        if (src.startsWith("//")) "https:$src" else src
+
+    fun cards(document: Document): List<Card> {
+        val seen = HashSet<String>()
+        val cards = ArrayList<Card>()
+
+        fun add(anchor: Element?) {
+            val href = anchor?.attr("href")?.trim().orEmpty()
+            if (!href.contains("/hdporn/") || href in seen) return
+            val img = anchor?.selectFirst("img") ?: return
+            val title = img.attr("alt").trim().takeIf { it.isNotEmpty() } ?: return
+            val src = img.attr("src").trim().takeIf { it.isNotEmpty() } ?: return
+            seen.add(href)
+            cards.add(Card(title, href, posterUrl(src)))
+        }
+
+        // primary: img inside an anchor that points at a video page (both layouts)
+        document.select("a[href*=/hdporn/]:has(img)").forEach { add(it) }
+        // fallback: the desktop container grammar
+        if (cards.isEmpty()) {
+            document.select("div.row section:has(a.image)").forEach { add(it.selectFirst("a:has(img)")) }
+        }
+        // fallback: the mobile container grammar
+        if (cards.isEmpty()) {
+            document.select("div.img-container a:has(img)").forEach { add(it) }
+        }
+        return cards
+    }
+
+    // a challenge body parses to zero cards by construction; name that state instead of
+    // letting it read as an empty feed (S1 fixture: issue1716/challenge-403.html).
+    fun isChallenge(document: Document): Boolean {
+        val html = document.html()
+        return html.contains("Just a moment", ignoreCase = true) ||
+            html.contains("cf-mitigated", ignoreCase = true)
+    }
+}
+
 // Pure Parse (issue #642): video-page detail fields under the 2026-10 grammar.
 // The former year block (div.extra span.C a) and rating span (span.dt_rating_vgs)
 // dropped out of the served body entirely (verified live across all probed pages,
